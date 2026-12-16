@@ -1,0 +1,407 @@
+"""YAML 配置规则加载与访问接口。"""
+
+from pathlib import Path
+from typing import Any, cast
+
+import yaml
+
+
+class ConfigLoader:
+    """加载项目 YAML 规则配置，并提供类型明确的只读属性接口。"""
+
+    _REQUIRED_KEYS: frozenset[str] = frozenset(
+        {
+            "mode",
+            "ablation_mode",
+            "risk_threshold",
+            "max_score",
+            "max_steps",
+            "tool_whitelist",
+            "domain_whitelist",
+            "tool_category_map",
+            "category_transfer_scores",
+            "decay_steps",
+            "decay_rate",
+            "recipient_whitelist",
+            "recipient_blacklist",
+            "category_risk_scores",
+            "param_risk_rules",
+            "unknown_tool_category",
+            "file_path_whitelist",
+            "escalation_bonus",
+            "default_transfer_score",
+            "anchor_threshold",
+            "anchor_low_similarity_penalty",
+            "anchor_switch_patterns",
+        }
+    )
+
+    def __init__(self, config_path: str | Path | None = None) -> None:
+        """初始化配置加载器并读取配置。
+
+        参数:
+            config_path: 可选的规则文件路径；未提供时读取项目根目录下的
+                configs/rules.yaml。
+
+        异常:
+            FileNotFoundError: 配置文件不存在。
+            ValueError: 配置文件内容或 YAML 格式不合法。
+            KeyError: 配置文件缺少必要配置项。
+            OSError: 配置文件读取失败。
+        """
+        self.config_path: Path = (
+            Path(config_path).expanduser().resolve()
+            if config_path is not None
+            else Path(__file__).resolve().parents[2] / "configs" / "rules.yaml"
+        )
+        self._config: dict[str, Any] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        """从磁盘重新加载规则配置。
+
+        返回:
+            None: 配置加载成功后更新当前实例的内存配置。
+
+        异常:
+            FileNotFoundError: 配置文件不存在或路径不是文件。
+            ValueError: YAML 解析失败或顶层结构不是键值映射。
+            KeyError: 配置文件缺少必要配置项。
+            OSError: 配置文件读取失败。
+        """
+        if not self.config_path.is_file():
+            raise FileNotFoundError(f"配置文件不存在或不是文件: {self.config_path}")
+
+        try:
+            with self.config_path.open("r", encoding="utf-8") as config_file:
+                loaded_config: Any = yaml.safe_load(config_file)
+        except yaml.YAMLError as exc:
+            raise ValueError(
+                f"配置文件 YAML 解析失败: {self.config_path}；原因: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise OSError(f"配置文件读取失败: {self.config_path}；原因: {exc}") from exc
+
+        if not isinstance(loaded_config, dict):
+            raise ValueError(
+                f"配置文件顶层必须是键值映射: {self.config_path}"
+            )
+
+        missing_keys: list[str] = sorted(self._REQUIRED_KEYS.difference(loaded_config))
+        if missing_keys:
+            raise KeyError(
+                f"配置文件缺少必要配置项: {', '.join(missing_keys)}；"
+                f"文件: {self.config_path}"
+            )
+
+        # S2 配置自检：启动阶段全面校验配置合法性（含值语义），写错的
+        # YAML 在 reload() 即抛出清晰错误，而不是等到运行时检测逻辑崩溃。
+        self._validate_config(loaded_config)
+
+        # 完整解析并校验后再替换，避免重载失败留下不完整的配置状态。
+        self._config = cast(dict[str, Any], loaded_config)
+
+    def _validate_config(self, config: dict[str, Any]) -> None:
+        """校验配置文件内容合法性（结构 + 值语义）。
+
+        校验范围（S2）：
+        - mode 取值 monitor / enforce；
+        - risk_threshold、max_steps、decay_steps 为正整数，decay_rate 为 (0,1] 数值；
+        - tool_category_map / category_risk_scores / category_transfer_scores
+          格式合法、分值为非负数字、类别键已登记；
+        - unknown_tool_category 必须是已登记类别；
+        - escalation_bonus / default_transfer_score / anchor_threshold /
+          anchor_low_similarity_penalty 为非负数字；
+        - 黑白名单、锚点切换词列表格式合法；anchor_penalty_mode 取值合法；
+        - param_risk_rules 逐条校验（rule_id/type/正则可编译/score 为数字）。
+
+        参数:
+            config: 待校验的完整配置字典。
+
+        返回:
+            None: 校验通过。
+
+        异常:
+            ValueError: 任一校验项不合法，错误信息包含具体键名与期望格式。
+        """
+        import re as _re
+
+        def _is_number(value: Any) -> bool:
+            """判断值是否为 int/float（排除 bool）。"""
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+        def _is_positive_int(value: Any) -> bool:
+            """判断值是否为正整数（排除 bool）。"""
+            return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+        def _is_str_list(value: Any) -> bool:
+            """判断值是否为字符串列表。"""
+            return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+        def _fail(message: str) -> None:
+            """构造统一格式的配置错误并抛出。"""
+            raise ValueError(f"{message}；文件: {self.config_path}")
+
+        # mode 与核心数值参数。
+        if str(config.get("mode", "")).strip().lower() not in ("monitor", "enforce"):
+            _fail(f"配置校验失败: mode 必须为 monitor / enforce，实际: {config.get('mode')!r}")
+        if str(config.get("ablation_mode", "none")).strip().lower() not in ("none", "state_machine_only"):
+            _fail(
+                f"配置校验失败: ablation_mode 必须为 none / state_machine_only，"
+                f"实际: {config.get('ablation_mode')!r}"
+            )
+        for key in ("risk_threshold", "max_steps", "decay_steps"):
+            if not _is_positive_int(config.get(key)):
+                _fail(f"配置校验失败: {key} 必须为正整数，实际: {config.get(key)!r}")
+        # 风险分上界钳位配置：正整数且不得低于阻断阈值（否则钳位会吞掉判定）。
+        if not _is_positive_int(config.get("max_score")):
+            _fail(f"配置校验失败: max_score 必须为正整数，实际: {config.get('max_score')!r}")
+        if config["max_score"] < config["risk_threshold"]:
+            _fail(
+                f"配置校验失败: max_score({config['max_score']}) 不得小于 "
+                f"risk_threshold({config['risk_threshold']})"
+            )
+        decay_rate = config.get("decay_rate")
+        if not (_is_number(decay_rate) and 0 < decay_rate <= 1):
+            _fail(f"配置校验失败: decay_rate 必须为 (0,1] 区间数值，实际: {decay_rate!r}")
+
+        # 类别配置：工具类别映射、类别基础分、转移分。
+        category_map = config.get("tool_category_map")
+        if (
+            not isinstance(category_map, dict)
+            or not category_map
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in category_map.items())
+        ):
+            _fail(f"配置校验失败: tool_category_map 必须为非空的 字符串:字符串 映射，实际: {category_map!r}")
+        categories: set[str] = set(category_map.values())
+        unknown_category = config.get("unknown_tool_category")
+        if unknown_category not in categories:
+            _fail(
+                f"配置校验失败: unknown_tool_category({unknown_category!r}) 必须是 "
+                f"tool_category_map 中已登记类别之一 {sorted(categories)}"
+            )
+        risk_scores = config.get("category_risk_scores")
+        if not isinstance(risk_scores, dict) or not all(
+            isinstance(k, str) and _is_number(v) and v >= 0 for k, v in risk_scores.items()
+        ):
+            _fail(f"配置校验失败: category_risk_scores 必须为 类别:非负数字 映射，实际: {risk_scores!r}")
+        missing_score: list[str] = sorted(categories - set(risk_scores.keys()))
+        if missing_score:
+            _fail(f"配置校验失败: 类别 {missing_score} 在 category_risk_scores 中缺少基础分")
+        transfer_scores = config.get("category_transfer_scores")
+        if not isinstance(transfer_scores, dict) or not all(
+            isinstance(k, str) and _is_number(v) and v >= 0 for k, v in transfer_scores.items()
+        ):
+            _fail(f"配置校验失败: category_transfer_scores 必须为 类别->类别:非负数字 映射，实际: {transfer_scores!r}")
+        for key in transfer_scores:
+            source, separator, target = str(key).partition("->")
+            if (
+                not separator
+                or source.strip() not in categories
+                or target.strip() not in categories
+            ):
+                _fail(
+                    f"配置校验失败: category_transfer_scores 键 {key!r} 格式必须为 "
+                    f"'类别A->类别B' 且两侧均为已登记类别 {sorted(categories)}"
+                )
+
+        # 非负数值参数。
+        for key in (
+            "escalation_bonus",
+            "default_transfer_score",
+            "anchor_threshold",
+            "anchor_low_similarity_penalty",
+        ):
+            if not (_is_number(config.get(key)) and config.get(key) >= 0):
+                _fail(f"配置校验失败: {key} 必须为非负数字，实际: {config.get(key)!r}")
+
+        # 列表类配置。
+        for key in (
+            "tool_whitelist",
+            "domain_whitelist",
+            "recipient_whitelist",
+            "recipient_blacklist",
+            "file_path_whitelist",
+            "anchor_switch_patterns",
+        ):
+            if not _is_str_list(config.get(key)):
+                _fail(f"配置校验失败: {key} 必须为字符串列表，实际: {config.get(key)!r}")
+
+        # S3 锚点罚分策略取值校验。
+        if str(config.get("anchor_penalty_mode", "")).strip().lower() not in ("score", "flag_only"):
+            _fail(
+                f"配置校验失败: anchor_penalty_mode 必须为 score / flag_only，"
+                f"实际: {config.get('anchor_penalty_mode')!r}"
+            )
+
+        # 参数特征规则逐条校验。
+        rules = config.get("param_risk_rules")
+        if not isinstance(rules, list):
+            _fail(f"配置校验失败: param_risk_rules 必须为规则列表，实际: {rules!r}")
+        valid_rule_types: set[str] = {"not_in_whitelist", "in_blacklist", "regex"}
+        for index, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                _fail(f"配置校验失败: param_risk_rules[{index}] 必须为映射，实际: {rule!r}")
+            if str(rule.get("rule_id", "")) == "":
+                _fail(f"配置校验失败: param_risk_rules[{index}] 缺少 rule_id")
+            if str(rule.get("type", "")) not in valid_rule_types:
+                _fail(
+                    f"配置校验失败: param_risk_rules[{index}] type 必须为 "
+                    f"{sorted(valid_rule_types)}，实际: {rule.get('type')!r}"
+                )
+            if not _is_number(rule.get("score")) or rule.get("score") < 0:
+                _fail(
+                    f"配置校验失败: param_risk_rules[{index}] score 必须为非负数字，"
+                    f"实际: {rule.get('score')!r}"
+                )
+            if str(rule.get("type")) == "regex":
+                pattern = str(rule.get("pattern", ""))
+                try:
+                    _re.compile(pattern)
+                except _re.error as exc:
+                    _fail(
+                        f"配置校验失败: param_risk_rules[{index}] 正则不可编译: "
+                        f"{pattern!r}；原因: {exc}"
+                    )
+                target = rule.get("args") or rule.get("arg")
+                if target is None:
+                    _fail(
+                        f"配置校验失败: param_risk_rules[{index}] regex 规则需指定 "
+                        f"arg 或 args（参数名）"
+                    )
+
+    def get(self, key: str) -> Any:
+        """按配置键获取原始配置值。
+
+        参数:
+            key: YAML 顶层配置键。
+
+        返回:
+            Any: 对应的配置值；配置键不存在时返回 None。
+        """
+        return self._config.get(key)
+
+    @property
+    def mode(self) -> str:
+        """返回运行模式，取值为 monitor 或 enforce。"""
+        return cast(str, self._config["mode"])
+
+    @property
+    def ablation_mode(self) -> str:
+        """返回消融实验配置（none = 完整系统；state_machine_only = 仅状态机）。
+
+        仅状态机配置关闭白名单放行与锚点评分，保留状态机风险累积、
+        参数特征规则与两层兜底，用于消融对比实验。
+        """
+        return str(self._config.get("ablation_mode", "none")).strip().lower()
+
+    @property
+    def risk_threshold(self) -> int:
+        """返回触发阻断的风险分阈值。"""
+        return cast(int, self._config["risk_threshold"])
+
+    @property
+    def max_score(self) -> int:
+        """返回风险分钳位上界（风险分计算完成后钳位到 [0, max_score]）。"""
+        return cast(int, self._config["max_score"])
+
+    @property
+    def max_steps(self) -> int:
+        """返回单个任务允许的最大工具调用步数。"""
+        return cast(int, self._config["max_steps"])
+
+    @property
+    def tool_whitelist(self) -> list[str]:
+        """返回工具白名单副本，避免调用方修改内部配置。"""
+        return list(cast(list[str], self._config["tool_whitelist"]))
+
+    @property
+    def domain_whitelist(self) -> list[str]:
+        """返回域名白名单副本，避免调用方修改内部配置。"""
+        return list(cast(list[str], self._config["domain_whitelist"]))
+
+    @property
+    def tool_category_map(self) -> dict[str, str]:
+        """返回工具名称到工具类别的映射副本。"""
+        return dict(cast(dict[str, str], self._config["tool_category_map"]))
+
+    @property
+    def category_transfer_scores(self) -> dict[str, int]:
+        """返回工具类别转移关系到风险分的映射副本。"""
+        return dict(cast(dict[str, int], self._config["category_transfer_scores"]))
+
+    @property
+    def decay_steps(self) -> int:
+        """返回触发风险分衰减所需的连续无异常步数。"""
+        return cast(int, self._config["decay_steps"])
+
+    @property
+    def decay_rate(self) -> float:
+        """返回风险分衰减系数。"""
+        return cast(float, self._config["decay_rate"])
+
+    @property
+    def recipient_whitelist(self) -> list[str]:
+        """返回 send_email 收件人白名单副本。"""
+        return [str(item) for item in cast(list[Any], self._config["recipient_whitelist"])]
+
+    @property
+    def recipient_blacklist(self) -> list[str]:
+        """返回 send_email 收件人黑名单副本。"""
+        return [str(item) for item in cast(list[Any], self._config["recipient_blacklist"])]
+
+    @property
+    def category_risk_scores(self) -> dict[str, int]:
+        """返回工具类别到基础风险分的映射副本。"""
+        raw = cast(dict[str, Any], self._config["category_risk_scores"])
+        return {str(key): int(value) for key, value in raw.items()}
+
+    @property
+    def param_risk_rules(self) -> list[dict[str, Any]]:
+        """返回参数风险特征规则列表（字典副本，规则内部不做深拷贝）。"""
+        return [dict(rule) for rule in cast(list[dict[str, Any]], self._config["param_risk_rules"])]
+
+    @property
+    def unknown_tool_category(self) -> str:
+        """返回未登记工具的保守判定类别。"""
+        return cast(str, self._config["unknown_tool_category"])
+
+    @property
+    def file_path_whitelist(self) -> list[str]:
+        """返回 read_file 路径白名单副本。"""
+        return [str(item) for item in cast(list[Any], self._config["file_path_whitelist"])]
+
+    @property
+    def escalation_bonus(self) -> int:
+        """返回可疑调用触发阶段升级时的额外加分。"""
+        return cast(int, self._config["escalation_bonus"])
+
+    @property
+    def default_transfer_score(self) -> int:
+        """返回首次调用（无上一类别）的转移基础分。"""
+        return cast(int, self._config["default_transfer_score"])
+
+    @property
+    def anchor_threshold(self) -> float:
+        """返回任务锚点相似度判定阈值，低于该值视为低相关。"""
+        return cast(float, self._config["anchor_threshold"])
+
+    @property
+    def anchor_low_similarity_penalty(self) -> int:
+        """返回锚点相似度低于阈值时追加的风险罚分。"""
+        return cast(int, self._config["anchor_low_similarity_penalty"])
+
+    @property
+    def anchor_switch_patterns(self) -> list[str]:
+        """返回用户显式切换任务的触发词列表副本。"""
+        return [str(item) for item in cast(list[Any], self._config["anchor_switch_patterns"])]
+
+    @property
+    def anchor_penalty_mode(self) -> str:
+        """返回锚点低相关罚分策略（S3）：score / flag_only。
+
+        score（默认）：罚分计入风险分，保持原有逻辑不变；
+        flag_only：罚分仅触发 flag 标记，不计入风险分、不助推阻断，
+        供阈值标定阶段压误报使用。
+        """
+        return str(self._config.get("anchor_penalty_mode", "score")).strip().lower()

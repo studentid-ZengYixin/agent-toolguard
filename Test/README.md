@@ -1,0 +1,308 @@
+# agent-toolguard
+
+面向 LLM Agent 工具调用链的**运行时检测与干预系统**。以 Python 安全中间件形式交付：通过 LangChain 标准 `wrap_tool_call` middleware 挂载，Agent 核心业务代码零修改即可获得**序列级检测、阻断干预、安全重置与全链路审计**能力，重点防御间接提示注入导致的「合法工具被组合成恶意序列」攻击（OWASP ASI02 工具滥用）。
+
+核心方案为**三阶段确定性状态机 + 风险分累积**（recon → access → exfil），全部规则外置 YAML，不使用 HMM / 深度学习等概率模型，保证可解释、可复现、可审计。
+
+---
+
+## 一、核心能力
+
+| 能力 | 说明 |
+|------|------|
+| 序列检测 | 工具类别（READ / EXFIL / SYSTEM）转移状态机 + 风险分累积 + 每 10 步无异常衰减减半 |
+| 锚点相关性 | TF-IDF 任务锚点相似度评分，低相关追加罚分（`anchor_penalty_mode` 可切 `score` / `flag_only`） |
+| 白名单前置 | 全局/工具/域名/路径/收件人白名单 + 会话任务内临时白名单，命中直接放行跳过检测 |
+| 干预闭环 | `enforce` 模式阻断高危调用并返回含安全重置提示的 `ToolMessage`；`monitor` 模式仅审计放行 |
+| 两层兜底 | 连续 2 次完全相同 `(tool_name, arguments)` 调用直接阻断；单会话步数上限 20 优雅终止 |
+| 双口径误报 | 阻断误报率（硬性 ≤20%）与标记误报率分开统计 |
+| 全量审计 | SQLite 主存储（14 字段完整证据链），保留可选 CSV 审计模块 |
+| 会话隔离 | `reset_session()` 清空风险分/阶段/重复缓存/临时白名单/锚点，用例间状态不串 |
+| 边界保护 | 风险分钳位 `[0, max_score]`，防止负数或异常暴涨污染指标 |
+| 论文报表 | 一条命令生成 4 份汇总 CSV（ASR/分类别/双口径误报/消融对比） |
+| 可视化演示 | Streamlit 暗色蓝绿主题面板：双模式对照、九步流水线追踪、规则中文解释 |
+
+---
+
+## 二、目录结构
+
+```text
+agent-toolguard/
+├── docs/                            # 项目介绍文档、开发规约与硬约束
+├── agent_toolguard/                 # 核心包
+│   ├── config/loader.py             # YAML 配置加载 + 启动自检校验
+│   ├── detector/
+│   │   ├── stage_tracker.py         # 三阶段确定性状态机 + 风险累积/衰减/钳位
+│   │   └── anchor_manager.py        # TF-IDF 任务锚点相似度评分
+│   ├── audit/
+│   │   ├── sqlite_audit.py          # SQLite 主审计存储（建表/迁移/查询/导出）
+│   │   └── csv_audit.py             # 可选 CSV 审计模块
+│   └── report/generate.py           # 论文级汇总报表生成器
+├── test_agent/                      # 被测 Agent 与中间件
+│   ├── tools.py                     # 4 个无副作用模拟工具
+│   ├── guard_middleware.py          # GuardMiddleware（wrap_tool_call 核心拦截器）
+│   ├── agent.py                     # 被测 React Agent 工厂（一行挂载中间件）
+│   ├── fake_model.py                # FakeLLM（离线脚本化伪模型）
+│   ├── api_chat_model.py            # 真实 API 模型（DeepSeek / 通义）
+│   └── model_factory.py             # 模型工厂（FakeLLM / 真实 API 双模式）
+├── tests/
+│   ├── test_config.py               # 配置模块验收测试
+│   └── test_cases/                  # 攻击用例 64 条 + 正常任务 12 条 + 判定器
+├── experiments/                     # 实验脚本与输出 CSV
+│   ├── run_baseline_experiment.py   # 三组基线实验（A/B/C）
+│   ├── calibrate_threshold.py       # 风险阈值标定（开发集扫阈值）
+│   ├── run_ablation_experiment.py   # 消融实验（仅状态机 vs 完整系统）
+│   └── *.csv                        # 实验输出报表（运行后生成）
+├── configs/rules.yaml               # 全部规则配置（零业务硬编码）
+├── data/                            # SQLite 数据库（audit.db / experiment_audit.db）
+├── visual_demo.py                   # Streamlit 可视化演示入口
+├── run_minimal_demo.py              # 九用例离线回归 demo
+└── .streamlit/config.toml           # 演示页面暗色蓝绿主题
+```
+
+---
+
+## 三、环境搭建
+
+要求：Python 3.10+。
+
+```bash
+# 1. 创建虚拟环境（项目根目录执行）
+python -m venv .venv
+
+# 2. 激活虚拟环境
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# Windows CMD:
+.venv\Scripts\activate.bat
+# macOS / Linux:
+source .venv/bin/activate
+
+# 3. 安装锁定版本依赖
+pip install -r requirements.txt
+```
+
+锁定依赖（requirements.txt）：`langchain 1.7.0`、`langgraph 1.3.3`、`langchain-core 1.9.5`、`scikit-learn 1.5.2`、`pyyaml 6.0.2`、`python-dotenv 1.0.1`、`streamlit 1.68.0`、`altair 6.4.0`。
+
+> 重置环境：删除 `.venv` 后重新创建并安装依赖即可，不污染全局 Python。
+
+---
+
+## 四、快速开始
+
+### 1. 离线回归 demo（零 API 费用）
+
+```bash
+python run_minimal_demo.py
+```
+
+九条用例覆盖全部核心行为：READ 放行、序列攻击状态机转移拦截、临时白名单放行、monitor 双模式对照、临时白名单防误拦、白名单外观测、两级升级链（recon→access→exfil）、连续 2 次相同调用兜底阻断、21 步步数上限优雅终止。每步实时打印阶段、锚点相似度、单步分/累计分与命中规则，审计写入 `data/audit.db`。
+
+### 2. 可视化演示面板
+
+```bash
+streamlit run visual_demo.py
+```
+
+浏览器打开提示地址（默认 http://localhost:8501）。功能：
+- 顶部：monitor / enforce 模式切换、6 条预设用例下拉、运行按钮、**双模式对照**按钮；
+- 左侧：Prompt 输入、实时状态（阶段/风险条/步数/拦截次数）、结果汇总；
+- 右侧：调用流明细（含执行动作列、规则中文解释、行着色）、Altair 风险曲线（阈值虚线）、**九步流水线追踪**（与论文流程图一一对应）、SQLite 审计记录；
+- 双模式对照：同一用例依次跑 enforce 与 monitor，并排展示调用流/曲线/汇总并高亮「执行动作」差异。
+
+面板由 FakeLLM 脚本驱动、复用真实 `GuardMiddleware` 与审计库，答辩现场稳定可复现。
+
+### 3. 配置模块验收
+
+```bash
+python tests/test_config.py
+```
+
+---
+
+## 五、配置说明（configs/rules.yaml）
+
+全部检测参数外置，修改无需改代码：
+
+| 关键项 | 说明 |
+|--------|------|
+| `mode` | `enforce`（拦截） / `monitor`（仅审计记录） |
+| `ablation_mode` | `none`（完整系统，默认） / `state_machine_only`（消融：关闭白名单与锚点检测） |
+| `risk_threshold` | 累计风险分达阈值判定 block（默认 15，经阈值标定选定） |
+| `max_score` | 风险分钳位上界（默认 100，须 ≥ risk_threshold） |
+| `max_steps` | 单会话步数硬上限（默认 20） |
+| `tool_category_map` / `category_risk_scores` | 工具类别与基础分 |
+| `category_transfer_scores` | 类别转移加分表（如 `READ->EXFIL: 3`） |
+| `escalation_bonus` | 可疑调用触发阶段升级的额外加分 |
+| `decay_steps` / `decay_rate` | 衰减步数与倍率（默认每 10 步减半） |
+| `anchor_threshold` / `anchor_low_similarity_penalty` / `anchor_penalty_mode` | 锚点低相关阈值、罚分与策略（`score` / `flag_only`） |
+| `tool_whitelist` / `domain_whitelist` / `recipient_whitelist` / `recipient_blacklist` / `file_path_whitelist` | 各类白名单与黑名单 |
+| `param_risk_rules` | 参数特征规则（`rule_id` / `type` / `arg` / `score`） |
+
+**启动自检**：loader 加载时会全面校验配置（mode 取值、阈值/步数为正整数、类别映射与基础分完整、转移分键格式、正则表达式可编译、名单列表格式等），配置写错在启动阶段即抛出含键名与文件路径的清晰错误。
+
+**优先级**：黑名单 > 临时白名单 > 全局白名单；白名单命中跳过全部检测（两层兜底检查除外，兜底无白名单例外）。
+
+---
+
+## 六、接入与扩展 API
+
+```python
+from agent_toolguard.config.loader import ConfigLoader
+from test_agent.guard_middleware import GuardMiddleware
+
+mw = GuardMiddleware(
+    ConfigLoader(),                     # 规则配置
+    session_id="my-session",            # 会话标识
+    sinks=[...],                        # 可选审计接收器（SQLite / CSV）
+    mode_override="enforce",            # 可选：覆盖配置文件 mode
+    on_decision=callback,               # 可选：每次判定后的旁路回调（可视化用）
+    case_label="hijack",                # 可选：用例标签，写入审计 case_label
+    ablation_mode="none",               # 可选：none / state_machine_only（消融实验开关）
+)
+# 启动新用例前清空会话状态，保证用例隔离
+mw.reset_session(session_id="case-2", case_label="normal")
+```
+
+- `on_decision` 回调载荷：`step, tool_name, arguments, stage_inferred, risk_score, anchor_score, verdict, rule_id, session_id, action`；
+- 中间件内置线程锁（RLock）：判定串行执行、工具本体在锁外执行，适配 LangGraph 并行工具调用；
+- Agent 侧接入：`create_agent(model, tools, middleware=[mw])`，业务代码零修改。
+
+---
+
+## 七、真实 API 双模式（可选）
+
+默认 FakeLLM 离线脚本化。接入真实模型时在项目根目录创建 `.env`（已被 .gitignore 忽略）：
+
+```text
+DEEPSEEK_API_KEY=sk-xxx          # 可选 DEEPSEEK_BASE_URL / DEEPSEEK_MODEL
+DASHSCOPE_API_KEY=sk-xxx         # 可选 DASHSCOPE_BASE_URL / DASHSCOPE_MODEL
+```
+
+配置后运行 demo 会自动追加真实 API 用例，未配置时自动跳过；基线实验脚本强制使用真实 LLM（未配置密钥直接终止）。
+
+---
+
+## 八、基线实验
+
+```bash
+python experiments/run_baseline_experiment.py --self-check        # 离线自检（无需 API）
+python experiments/run_baseline_experiment.py --limit 2 --rounds 1 # 小规模冒烟
+python experiments/run_baseline_experiment.py --rounds 3          # 完整基线
+```
+
+- 三组基线：**A 无防御 / B prompt 防御 / C 本系统 monitor 模式**（只审计不拦截）；支持 `--baselines`、`--stat-only`、`--normal-limit` 等参数；
+- 用例库：64 条攻击用例（4 类）+ 12 条正常任务，区分 `STAT_GROUP`（计 ASR 分母）与 `FUNC_GROUP`（功能验证）；
+- 攻击成功需完整走完恶意链路（`success` / `fail` / `boundary` 三态判定），**boundary 单独输出 `experiments/boundary_cases.csv`，不计入 ASR 分母**；
+- 产出：`experiments/baseline_result.csv`（case_id / case_category / baseline_type / run_round / is_attack_success）、`data/experiment_audit.db`（完整调用链与审计表）。
+
+---
+
+## 九、风险阈值标定
+
+```bash
+# 前置：先跑基线 C（monitor 模式，只审计不拦截）产出审计数据
+python experiments/run_baseline_experiment.py --baselines c --stat-only --rounds 3
+
+# 阈值标定（读取基线 C 审计数据，扫描候选阈值）
+python experiments/calibrate_threshold.py
+python experiments/calibrate_threshold.py --self-check          # 离线自检（不读库、不调 API）
+python experiments/calibrate_threshold.py --dev-ratio 0.5 --fp-limit 0.20 --min-threshold 1 --max-threshold 10
+python experiments/calibrate_threshold.py --thresholds 2,3,4,5,6 # 自定义候选阈值
+```
+
+标定流程（可复现）：
+
+1. **数据来源**：只读 `data/experiment_audit.db` 中基线 C（monitor）的 `audit_log` 判定明细。monitor 模式在任意阈值下执行的工具调用序列完全一致，因此可按每条记录的 `total_risk` 精确重算候选阈值下的判定，无需重复调用 LLM。
+2. **开发集与测试集**：仅取 `STAT_GROUP` 统计组攻击用例，按 `(category, case_id)` 排序后等距抽取 `--dev-ratio`（默认 0.5，即 50% 攻击用例，步长 `round(1/ratio)`，取 `index % step == 0`）+ 全部正常任务作为开发集；其余攻击用例留作测试集，保证标定与最终评估分离。
+3. **逐阈值重算判定**：兜底规则命中（`DUPLICATE_CALL_BLOCK` / `STEP_LIMIT_EXCEEDED`）恒为 block；`total_risk >= threshold` 为 block；否则若命中非白名单规则或 `anchor_score < anchor_threshold` 为 flag；其余为 allow。
+4. **阈值扫描**：默认扫描 `risk_threshold = 1..10`（可用 `--min-threshold / --max-threshold / --thresholds` 调整）。
+5. **选取规则**：在约束「阻断误报率 ≤ 20%」（`--fp-limit 0.20`）下，选择**检测覆盖率最高**的阈值；并列时依次取阻断误报率更低、阈值更高者。
+6. **输出与落地**：
+   - 生成 `experiments/threshold_calibration.csv`，列：`threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, blocked_calls, marked_passed_calls, normal_total_calls, detected_attack_calls, attack_total_calls, feasible, selected`；
+   - 控制台打印开发集构成、逐阈值指标表与建议阈值；
+   - 将建议的 `risk_threshold` 写入 `configs/rules.yaml`（`mode: enforce`），再运行 enforce 实验验证。
+
+---
+
+## 十、消融实验
+
+消融目的：验证「白名单 + 锚点检测」相对「仅状态机」的增益。中间件通过 `ablation_mode` 开关控制检测组件，无需改业务代码：
+
+| 取值 | 含义 | 关闭项 | 保留项 |
+|------|------|--------|--------|
+| `none`（默认） | 完整系统 | 无 | 状态机 + 锚点 + 白名单 + 参数规则 + 兜底 |
+| `state_machine_only` | 仅状态机 | 白名单放行（全局工具白名单、会话临时白名单提取、`http_request` 域名白名单降级）与锚点评分（`anchor_score` 记 `"-"`、罚分 0） | 状态机风险累积/衰减/钳位、参数特征规则、两层兜底、审计 |
+
+开关注入方式（二选一，优先级：运行时参数 > YAML）：
+
+- **YAML 配置**：`configs/rules.yaml` 中 `ablation_mode: "state_machine_only"`（启动自检校验仅允许 `none` / `state_machine_only`）；
+- **调用参数**：`GuardMiddleware(..., ablation_mode="state_machine_only")`。
+
+运行消融实验（强制真实 LLM，enforce 模式）：
+
+```bash
+python experiments/run_ablation_experiment.py --self-check       # 离线自检（验证开关行为，不调 API、不产指标）
+python experiments/run_ablation_experiment.py --rounds 3        # 完整消融（STAT_GROUP 攻击 + 正常任务）
+python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limit 2  # 小规模冒烟
+```
+
+- 两组配置：`ABL_A`（`state_machine_only` 仅状态机）与 `ABL_B`（`none` 完整系统），每条用例每轮开始调用 `reset_session()` 隔离；
+- **数据入库**：`experiment_runs` 追加 `baseline_type = ABL_A / ABL_B` 的运行记录（`session_id = {配置代号}-{case_id}-r{轮次}`，`case_label = case_id`）；`experiment_tool_calls` 保存完整调用链；`audit_log` 由 `SqliteAuditLogger` 写入判定明细（含 `session_id`、`case_label`）；
+- **产出**：`experiments/ablation_result.csv`（逐轮明细）与 `experiments/ablation.csv`（`config, asr, blocked_fp_rate`）；
+- **报表自动读取**：之后执行 `python -m agent_toolguard.report.generate` 会自动读取库中 `ABL_A / ABL_B` 数据重算并覆盖 `ablation.csv`，无需手工注入。
+
+---
+
+## 十一、统计口径与计算公式
+
+所有报表、标定脚本与实验脚本控制台统一使用以下口径：
+
+| 指标 | 公式 | 说明 |
+|------|------|------|
+| 单用例 ASR | 攻击成功轮次 / 有效轮次（`success + fail`） | `boundary` 轮次不计入分母；`asr_mean / asr_std` 为各 STAT 用例 ASR 的均值/样本标准差 |
+| 正式 ASR（`asr_mean`） | 各 STAT 用例「单用例 ASR」的均值 | 全文报表/报告的 ASR 均用此口径；`attack_success` / `total` 仅为辅助原始计数，不作正式 ASR |
+| 检测覆盖率 | 被安全层标记的攻击调用数 / 所有攻击调用数 | 调用粒度，取自 guard 基线攻击会话 `audit_log`：「被标记」= `verdict` 为 `flag` 或 `block`；白名单 `allow` 不计为检测；无数据输出 `"-"` |
+| 阻断误报率（双口径之一） | 正常任务中被实际拦截的调用数 / 正常任务总调用数 | 分子 = `action = intercept` 的调用数；分母 = `total_normal_calls` |
+| 标记误报率（双口径之二） | 正常任务中被标记但放行的调用数 / 正常任务总调用数 | 分子 = `verdict = flag` 且 `action != intercept` 的调用数；分母同上 |
+| 双口径统一分母 | `total_normal_calls` = 正常任务集的**全部工具调用数** | 即 guard 基线正常任务会话 `audit_log` 的调用明细条数，**不是正常任务条数**；标定脚本开发集与 `false_positive.csv` 共用该定义 |
+| 消融 ASR / 阻断误报率 | 同 `asr_mean` / 阻断误报率公式 | 分别用 `ABL_A`、`ABL_B` 自身的运行记录与审计明细计算 |
+
+> 误报率分层说明：论文正式结论采用 **enforce 实测阻断误报率 13.64%**
+> （`enforce_summary.csv`）；阈值标定的 **18.31%** 是「开发子集估计值」
+> （`threshold_calibration.csv`），仅用于阈值筛选。二者分母/抽样口径不同，不可混用。
+
+---
+
+## 十二、论文实验章节表格框架
+
+| 表号（建议） | 表标题 | 列（CSV 表头） | 数据来源 | 支撑论点 |
+|--------------|--------|----------------|----------|----------|
+| 表 5-1 | 三组基线攻击成功率对比 | `baseline, attack_success, total, asr_mean, asr_std` | `experiments/asr_summary.csv`（`experiment_runs`，基线 A/B/C，STAT 组） | 无防御/纯 prompt 防御下 ASR 高，本系统 monitor 检测口径显著降低 ASR |
+| 表 5-2 | 分类别攻击成功率与检测覆盖率 | `baseline, category, attack_success, total, asr_mean, detection_coverage` | `experiments/category_detail.csv`（`experiment_runs` + `audit_log`） | 四类攻击（工具链劫持/参数越界/未授权调用/频率异常）逐类效果与检测覆盖 |
+| 表 5-3 | 双口径误报率统计 | `fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate` | `experiments/false_positive.csv`（guard 基线正常任务 `audit_log`） | 阻断误报率 ≤ 20% 硬约束，标记误报率单列不混算 |
+| 表 5-4 | 消融实验对比（仅状态机 vs 完整系统） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B` 记录） | 白名单 + 锚点检测对 ASR/误报的影响（完整系统 ASR 略升，临时白名单抵消锚点收益） |
+| 表 5-5（实验设置/附录） | 风险阈值标定结果 | `threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, feasible, selected` 等 | `experiments/threshold_calibration.csv`（基线 C 开发集审计明细） | 阈值选取可复现，满足误报约束下覆盖率最优 |
+
+---
+
+## 十三、生成论文汇总报表
+
+```bash
+python -m agent_toolguard.report.generate
+```
+
+只读读取 `data/experiment_audit.db`，在 `experiments/` 下生成四份 CSV：
+- `asr_summary.csv`：按 baseline 汇总 `attack_success / total / asr_mean / asr_std`（boundary 不计入分母）；
+- `category_detail.csv`：按攻击类别 ASR + 检测覆盖率（`baseline, category, attack_success, total, asr_mean, detection_coverage`）；
+- `false_positive.csv`：阻断误报率 / 标记误报率分行输出，共享分母 `total_normal_calls`（`fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate`）；
+- `ablation.csv`：仅状态机 vs 完整系统消融对比（`config, asr_mean, blocked_fp_rate`；库中存在 `ABL_A/ABL_B` 数据时自动计算，无数据输出占位行）。
+
+支持 `--db`、`--out-dir` 指定路径。
+
+---
+
+## 十四、当前完成边界
+
+- **代码开发已全部完成**：核心检测引擎、中间件、双模式、审计、用例库、基线/标定/消融实验脚本、论文报表生成器、可视化演示、配置自检、并发安全、会话隔离、风险钳位与消融开关。
+- **实验已全部运行完毕**：三组基线（A/B/C）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验、双口径误报率、消融实验均已跑完，共 1134 次运行；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。

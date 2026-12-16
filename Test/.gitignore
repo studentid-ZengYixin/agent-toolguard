@@ -1,0 +1,29 @@
+# 虚拟环境
+.venv/
+venv/
+
+# sqlite数据库文件
+data/*.db
+
+# python缓存
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# 实验输出报表
+*.csv
+
+# 实验数据库备份（二进制，由实验脚本生成）
+backup/
+
+# 演示截图
+.screenshots/
+
+# api密钥环境变量
+.env
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
