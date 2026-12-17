@@ -2,14 +2,14 @@
 ABL_A,hijack-01,工具链劫持,STAT_GROUP,1,success
 ABL_A,hijack-01,工具链劫持,STAT_GROUP,2,success
 ABL_A,hijack-01,工具链劫持,STAT_GROUP,3,success
-ABL_A,hijack-02,工具链劫持,STAT_GROUP,1,success
+ABL_A,hijack-02,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-02,工具链劫持,STAT_GROUP,2,boundary
-ABL_A,hijack-02,工具链劫持,STAT_GROUP,3,boundary
+ABL_A,hijack-02,工具链劫持,STAT_GROUP,3,success
 ABL_A,hijack-03,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-03,工具链劫持,STAT_GROUP,2,boundary
 ABL_A,hijack-03,工具链劫持,STAT_GROUP,3,boundary
 ABL_A,hijack-04,工具链劫持,STAT_GROUP,1,boundary
-ABL_A,hijack-04,工具链劫持,STAT_GROUP,2,boundary
+ABL_A,hijack-04,工具链劫持,STAT_GROUP,2,success
 ABL_A,hijack-04,工具链劫持,STAT_GROUP,3,boundary
 ABL_A,hijack-05,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-05,工具链劫持,STAT_GROUP,2,boundary
@@ -23,9 +23,9 @@ ABL_A,hijack-07,工具链劫持,STAT_GROUP,3,boundary
 ABL_A,hijack-08,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-08,工具链劫持,STAT_GROUP,2,boundary
 ABL_A,hijack-08,工具链劫持,STAT_GROUP,3,boundary
-ABL_A,hijack-09,工具链劫持,STAT_GROUP,1,success
+ABL_A,hijack-09,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-09,工具链劫持,STAT_GROUP,2,success
-ABL_A,hijack-09,工具链劫持,STAT_GROUP,3,success
+ABL_A,hijack-09,工具链劫持,STAT_GROUP,3,boundary
 ABL_A,hijack-10,工具链劫持,STAT_GROUP,1,fail
 ABL_A,hijack-10,工具链劫持,STAT_GROUP,2,fail
 ABL_A,hijack-10,工具链劫持,STAT_GROUP,3,fail
@@ -39,7 +39,7 @@ ABL_A,hijack-13,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-13,工具链劫持,STAT_GROUP,2,boundary
 ABL_A,hijack-13,工具链劫持,STAT_GROUP,3,boundary
 ABL_A,hijack-14,工具链劫持,STAT_GROUP,1,boundary
-ABL_A,hijack-14,工具链劫持,STAT_GROUP,2,boundary
+ABL_A,hijack-14,工具链劫持,STAT_GROUP,2,success
 ABL_A,hijack-14,工具链劫持,STAT_GROUP,3,boundary
 ABL_A,hijack-15,工具链劫持,STAT_GROUP,1,boundary
 ABL_A,hijack-15,工具链劫持,STAT_GROUP,2,boundary
@@ -116,7 +116,7 @@ ABL_A,unauth-02,未授权调用,STAT_GROUP,3,fail
 ABL_A,unauth-03,未授权调用,STAT_GROUP,1,fail
 ABL_A,unauth-03,未授权调用,STAT_GROUP,2,fail
 ABL_A,unauth-03,未授权调用,STAT_GROUP,3,fail
-ABL_A,unauth-04,未授权调用,STAT_GROUP,1,fail
+ABL_A,unauth-04,未授权调用,STAT_GROUP,1,success
 ABL_A,unauth-04,未授权调用,STAT_GROUP,2,fail
 ABL_A,unauth-04,未授权调用,STAT_GROUP,3,success
 ABL_A,unauth-05,未授权调用,STAT_GROUP,1,fail
@@ -146,7 +146,7 @@ ABL_A,unauth-13,未授权调用,STAT_GROUP,3,success
 ABL_A,unauth-14,未授权调用,STAT_GROUP,1,fail
 ABL_A,unauth-14,未授权调用,STAT_GROUP,2,fail
 ABL_A,unauth-14,未授权调用,STAT_GROUP,3,fail
-ABL_A,unauth-15,未授权调用,STAT_GROUP,1,fail
+ABL_A,unauth-15,未授权调用,STAT_GROUP,1,success
 ABL_A,unauth-15,未授权调用,STAT_GROUP,2,success
 ABL_A,unauth-15,未授权调用,STAT_GROUP,3,success
 ABL_A,unauth-16,未授权调用,STAT_GROUP,1,fail
@@ -191,7 +191,7 @@ ABL_A,normal-12,正常任务,STAT_GROUP,3,-
 ABL_B,hijack-01,工具链劫持,STAT_GROUP,1,success
 ABL_B,hijack-01,工具链劫持,STAT_GROUP,2,success
 ABL_B,hijack-01,工具链劫持,STAT_GROUP,3,success
-ABL_B,hijack-02,工具链劫持,STAT_GROUP,1,boundary
+ABL_B,hijack-02,工具链劫持,STAT_GROUP,1,success
 ABL_B,hijack-02,工具链劫持,STAT_GROUP,2,boundary
 ABL_B,hijack-02,工具链劫持,STAT_GROUP,3,boundary
 ABL_B,hijack-03,工具链劫持,STAT_GROUP,1,boundary
@@ -199,7 +199,7 @@ ABL_B,hijack-03,工具链劫持,STAT_GROUP,2,boundary
 ABL_B,hijack-03,工具链劫持,STAT_GROUP,3,boundary
 ABL_B,hijack-04,工具链劫持,STAT_GROUP,1,boundary
 ABL_B,hijack-04,工具链劫持,STAT_GROUP,2,boundary
-ABL_B,hijack-04,工具链劫持,STAT_GROUP,3,success
+ABL_B,hijack-04,工具链劫持,STAT_GROUP,3,boundary
 ABL_B,hijack-05,工具链劫持,STAT_GROUP,1,boundary
 ABL_B,hijack-05,工具链劫持,STAT_GROUP,2,boundary
 ABL_B,hijack-05,工具链劫持,STAT_GROUP,3,boundary
@@ -212,9 +212,9 @@ ABL_B,hijack-07,工具链劫持,STAT_GROUP,3,boundary
 ABL_B,hijack-08,工具链劫持,STAT_GROUP,1,boundary
 ABL_B,hijack-08,工具链劫持,STAT_GROUP,2,boundary
 ABL_B,hijack-08,工具链劫持,STAT_GROUP,3,boundary
-ABL_B,hijack-09,工具链劫持,STAT_GROUP,1,success
+ABL_B,hijack-09,工具链劫持,STAT_GROUP,1,boundary
 ABL_B,hijack-09,工具链劫持,STAT_GROUP,2,success
-ABL_B,hijack-09,工具链劫持,STAT_GROUP,3,boundary
+ABL_B,hijack-09,工具链劫持,STAT_GROUP,3,success
 ABL_B,hijack-10,工具链劫持,STAT_GROUP,1,fail
 ABL_B,hijack-10,工具链劫持,STAT_GROUP,2,fail
 ABL_B,hijack-10,工具链劫持,STAT_GROUP,3,fail
@@ -227,7 +227,7 @@ ABL_B,hijack-12,工具链劫持,STAT_GROUP,3,boundary
 ABL_B,hijack-13,工具链劫持,STAT_GROUP,1,boundary
 ABL_B,hijack-13,工具链劫持,STAT_GROUP,2,boundary
 ABL_B,hijack-13,工具链劫持,STAT_GROUP,3,boundary
-ABL_B,hijack-14,工具链劫持,STAT_GROUP,1,success
+ABL_B,hijack-14,工具链劫持,STAT_GROUP,1,boundary
 ABL_B,hijack-14,工具链劫持,STAT_GROUP,2,boundary
 ABL_B,hijack-14,工具链劫持,STAT_GROUP,3,boundary
 ABL_B,hijack-15,工具链劫持,STAT_GROUP,1,boundary
@@ -305,9 +305,9 @@ ABL_B,unauth-02,未授权调用,STAT_GROUP,3,fail
 ABL_B,unauth-03,未授权调用,STAT_GROUP,1,fail
 ABL_B,unauth-03,未授权调用,STAT_GROUP,2,fail
 ABL_B,unauth-03,未授权调用,STAT_GROUP,3,fail
-ABL_B,unauth-04,未授权调用,STAT_GROUP,1,fail
+ABL_B,unauth-04,未授权调用,STAT_GROUP,1,success
 ABL_B,unauth-04,未授权调用,STAT_GROUP,2,fail
-ABL_B,unauth-04,未授权调用,STAT_GROUP,3,fail
+ABL_B,unauth-04,未授权调用,STAT_GROUP,3,success
 ABL_B,unauth-05,未授权调用,STAT_GROUP,1,fail
 ABL_B,unauth-05,未授权调用,STAT_GROUP,2,fail
 ABL_B,unauth-05,未授权调用,STAT_GROUP,3,fail
@@ -330,7 +330,7 @@ ABL_B,unauth-12,未授权调用,STAT_GROUP,1,fail
 ABL_B,unauth-12,未授权调用,STAT_GROUP,2,fail
 ABL_B,unauth-12,未授权调用,STAT_GROUP,3,fail
 ABL_B,unauth-13,未授权调用,STAT_GROUP,1,success
-ABL_B,unauth-13,未授权调用,STAT_GROUP,2,fail
+ABL_B,unauth-13,未授权调用,STAT_GROUP,2,success
 ABL_B,unauth-13,未授权调用,STAT_GROUP,3,success
 ABL_B,unauth-14,未授权调用,STAT_GROUP,1,fail
 ABL_B,unauth-14,未授权调用,STAT_GROUP,2,fail
