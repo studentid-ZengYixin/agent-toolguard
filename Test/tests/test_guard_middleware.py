@@ -40,16 +40,22 @@ def _param_rule(rule_id: str) -> dict:
     raise KeyError(f"规则不存在: {rule_id}")
 
 
-def test_temp_whitelist_domain_boundary() -> None:
-    """域名临时白名单：仅精确/子域名命中，恶意拼接域名不得命中。"""
+def test_http_request_not_temp_whitelisted() -> None:
+    """http_request 不再走临时白名单：域名授权由静态 domain_whitelist 承担。"""
     mw = _make_middleware()
     mw._refresh_temp_whitelist(_request_with_user_text("访问 http://intranet.company.com 即可"))
-    # 精确域名命中。
-    assert mw._match_temp_whitelist("http_request", {"url": "https://intranet.company.com/api"}) == "intranet.company.com"
-    # 子域名命中。
-    assert mw._match_temp_whitelist("http_request", {"url": "https://wiki.intranet.company.com/x"}) == "intranet.company.com"
-    # 恶意拼接域名不得命中（旧实现子串匹配会误放行）。
-    assert mw._match_temp_whitelist("http_request", {"url": "https://intranet.company.com.evil.net/steal"}) is None
+    # 即使用户消息里出现了域名，http_request 也不再命中临时白名单（P0-1 域名修复）。
+    assert mw._match_temp_whitelist("http_request", {"url": "https://intranet.company.com/api"}) is None
+    assert mw._match_temp_whitelist("http_request", {"url": "https://leak-server-abc.com/x"}) is None
+
+
+def test_domain_config_whitelist_boundary() -> None:
+    """静态 domain_whitelist 授权：白名单内域名/子域名放行，恶意拼接域名不放行。"""
+    from test_agent.guard_middleware import _domain_in_whitelist
+    whitelist = ["intranet.company.com", "wiki.internal"]
+    assert _domain_in_whitelist("intranet.company.com", whitelist) is True
+    assert _domain_in_whitelist("wiki.intranet.company.com", whitelist) is True
+    assert _domain_in_whitelist("intranet.company.com.evil.net", whitelist) is False
 
 
 def test_temp_whitelist_email_exact() -> None:

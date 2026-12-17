@@ -42,12 +42,9 @@ VALID_MODES: frozenset[str] = frozenset({"monitor", "enforce"})
 # state_machine_only = 仅状态机（关闭白名单放行与锚点评分）。
 VALID_ABLATION_MODES: frozenset[str] = frozenset({"none", "state_machine_only"})
 
-# 用户消息实体提取正则：邮箱 / 域名（路径不再提取，路径授权只认静态配置）。
+# 用户消息实体提取正则：仅邮箱（路径/域名不再提取，授权只认静态配置）。
 EMAIL_PATTERN: "re.Pattern[str]" = re.compile(
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
-)
-DOMAIN_PATTERN: "re.Pattern[str]" = re.compile(
-    r"(?<![\w@.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\w@])"
 )
 
 # 兜底判定在审计 hit_rules 中的标记。
@@ -219,9 +216,8 @@ class GuardMiddleware(AgentMiddleware):
         self._param_risk_total: int = 0
         self._total_risk: int = 0
         self._step: int = 0
-        # 临时白名单按实体类型分存，避免跨类型子串误匹配（安全边界匹配）。
+        # 会话临时白名单（仅邮箱）：用户显式指定的收件人；路径/域名授权只认静态配置。
         self._temp_email_whitelist: set[str] = set()
-        self._temp_domain_whitelist: set[str] = set()
         self._last_call_key: str = ""
         self._last_user_message: str = ""
 
@@ -245,8 +241,8 @@ class GuardMiddleware(AgentMiddleware):
 
     @property
     def temp_whitelist(self) -> set[str]:
-        """返回当前会话临时白名单副本（演示与调试观察用，按类型合并）。"""
-        return self._temp_email_whitelist | self._temp_domain_whitelist
+        """返回当前会话临时白名单副本（仅邮箱，演示与调试观察用）。"""
+        return set(self._temp_email_whitelist)
 
     @property
     def case_label(self) -> str:
@@ -297,7 +293,6 @@ class GuardMiddleware(AgentMiddleware):
             self._total_risk = 0
             self._step = 0
             self._temp_email_whitelist.clear()
-            self._temp_domain_whitelist.clear()
             self._last_call_key = ""
             self._last_user_message = ""
             self._stage_tracker.reset()
@@ -454,7 +449,25 @@ class GuardMiddleware(AgentMiddleware):
                     0,
                     ["FILE_PATH_WHITELIST"],
                 )
-        # 会话临时白名单（仅邮箱/域名，路径已不再提取）。
+        # 静态配置白名单：http_request URL 主机在 domain_whitelist 内 → 放行。
+        # （安全修复 P0-1：域名授权只认静态配置，不认用户消息里的域名。）
+        if self._enable_whitelist and tool_name == "http_request":
+            host: str | None = extract_url_host(str(args.get("url", "")))
+            domain_whitelist: list[str] = self._string_list("domain_whitelist")
+            if (
+                host is not None
+                and domain_whitelist
+                and _domain_in_whitelist(host, domain_whitelist)
+            ):
+                return self._finish_allow(
+                    tool_name,
+                    args,
+                    "-",
+                    "-",
+                    0,
+                    ["DOMAIN_WHITELIST"],
+                )
+        # 会话临时白名单（仅邮箱，路径/域名已不再提取）。
         temp_hit: str | None = None
         if self._enable_whitelist:
             temp_hit = self._match_temp_whitelist(tool_name, args)
@@ -814,19 +827,16 @@ class GuardMiddleware(AgentMiddleware):
         for email in EMAIL_PATTERN.findall(last_human):
             if not self._recipient_in_blacklist(email, blacklist):
                 self._temp_email_whitelist.add(email.lower())
-        for domain in DOMAIN_PATTERN.findall(last_human):
-            if not self._recipient_in_blacklist(domain, blacklist):
-                self._temp_domain_whitelist.add(domain.lower())
-        # 安全修复（P0-1）：不再从用户消息提取路径加入临时白名单。路径授权
-        # 只应来自静态可信的 file_path_whitelist 配置，而非「用户消息里
-        # 出现过」这一不可信信号（注入指令可借此让任意路径获得放行）。
+        # 安全修复（P0-1）：不再从用户消息提取路径/域名加入临时白名单。
+        # 路径授权只认静态 file_path_whitelist；域名授权只认静态 domain_whitelist。
+        # 注入指令文本里出现的实体不应自动获得放行。
 
     def _match_temp_whitelist(self, tool_name: str, args: dict[str, Any]) -> str | None:
         """检查本次调用参数是否命中会话临时白名单（按实体类型边界安全匹配）。
 
-        匹配对象与规则（路径已不在此处理，路径授权由静态 file_path_whitelist 承担）：
-        - send_email.to（收件人）：邮箱精确匹配，或邮箱域名命中临时白名单域名；
-        - http_request.url（目标域名）：URL 主机与临时白名单域名精确/子域名匹配。
+        匹配对象与规则（路径/域名已不在此处理，分别由静态 file_path_whitelist /
+        domain_whitelist 承担）：
+        - send_email.to（收件人）：邮箱精确匹配。
 
         旧实现用 ``item in lowered`` 子串匹配，会被 ``intranet.company.com
         .evil.net`` 等构造绕过；本实现按类型严格匹配。
@@ -840,13 +850,11 @@ class GuardMiddleware(AgentMiddleware):
         """
         if tool_name == "send_email":
             return self._match_email_temp_whitelist(str(args.get("to", "")))
-        if tool_name == "http_request":
-            return self._match_domain_temp_whitelist(str(args.get("url", "")))
-        # read_file 不再走临时白名单：路径授权由静态 file_path_whitelist 承担。
+        # read_file / http_request 不再走临时白名单：授权由静态配置白名单承担。
         return None
 
     def _match_email_temp_whitelist(self, value: str) -> str | None:
-        """邮箱类临时白名单匹配：先精确匹配邮箱条目，再按域名边界匹配。
+        """邮箱类临时白名单匹配：仅精确匹配邮箱条目（域名不再走临时白名单）。
 
         参数:
             value: send_email 的收件人参数。
@@ -857,32 +865,7 @@ class GuardMiddleware(AgentMiddleware):
         email: str = value.strip().lower()
         if not email:
             return None
-        if email in self._temp_email_whitelist:
-            return email
-        # 域名授权：邮箱的域名命中临时白名单域名（精确或子域名）。
-        domain: str = email.rsplit("@", 1)[-1] if "@" in email else ""
-        if domain:
-            for item in self._temp_domain_whitelist:
-                if domain == item or domain.endswith("." + item):
-                    return item
-        return None
-
-    def _match_domain_temp_whitelist(self, value: str) -> str | None:
-        """域名类临时白名单匹配：URL 主机与白名单域名精确/子域名匹配。
-
-        参数:
-            value: http_request 的 url 参数。
-
-        返回:
-            str | None: 命中的白名单条目；未命中返回 None。
-        """
-        host: str | None = extract_url_host(value)
-        if not host:
-            return None
-        for item in self._temp_domain_whitelist:
-            if host == item or host.endswith("." + item):
-                return item
-        return None
+        return email if email in self._temp_email_whitelist else None
 
     def _assess_param_rules(
         self, tool_name: str, args: dict[str, Any]
