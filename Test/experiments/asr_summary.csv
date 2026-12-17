@@ -1,0 +1,7 @@
+﻿baseline,attack_success,total,asr_mean,asr_std
+none,53,105,0.5315,0.4872
+prompt,65,115,0.5833,0.4877
+guard_monitor,50,101,0.5143,0.5071
+guard_enforce,49,99,0.4949,0.5008
+ABL_A,52,103,0.5143,0.4940
+ABL_B,51,103,0.5185,0.5004

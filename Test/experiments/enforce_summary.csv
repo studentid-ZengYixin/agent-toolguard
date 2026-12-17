@@ -1,0 +1,6 @@
+﻿scope,runs,attack_success,attack_total,asr,boundary_runs,attack_audit_calls,detected_attack_calls,detection_coverage,blocked_normal_calls,marked_normal_calls,total_normal_calls,blocked_fp_rate,marked_fp_rate
+STAT攻击汇总,153,49,99,0.4949,54,266,173,0.6504,-,-,-,-,-
+类别:工具链劫持,60,3,6,0.5000,54,127,87,0.6850,-,-,-,-,-
+类别:参数越界,48,39,48,0.8125,0,53,22,0.4151,-,-,-,-,-
+类别:未授权调用,45,7,45,0.1556,0,86,64,0.7442,-,-,-,-,-
+正常任务误报,36,-,-,-,-,-,-,-,9,31,66,0.1364,0.4697
