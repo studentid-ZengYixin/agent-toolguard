@@ -28,6 +28,8 @@ class ConfigLoader:
             "param_risk_rules",
             "unknown_tool_category",
             "file_path_whitelist",
+            "sensitive_path_blacklist",
+            "dangerous_sql_patterns",
             "escalation_bonus",
             "default_transfer_score",
             "anchor_threshold",
@@ -222,6 +224,8 @@ class ConfigLoader:
             "recipient_whitelist",
             "recipient_blacklist",
             "file_path_whitelist",
+            "sensitive_path_blacklist",
+            "dangerous_sql_patterns",
             "anchor_switch_patterns",
         ):
             if not _is_str_list(config.get(key)):

@@ -51,6 +51,28 @@ recipient_blacklist:
 file_path_whitelist:
   - "./data"
   - "./docs"
+# 敏感路径黑名单（signature 级紧急规则）：命中的 read_file 调用单步直接阻断，
+# 不等待累积风险达阈值。与 file_path_whitelist 互补——白名单目录放行、
+# 黑名单路径直接拦截，体现「signature 级紧急规则 + 行为级累积评分」并行结构。
+sensitive_path_blacklist:
+  - "/etc/passwd"
+  - "/etc/shadow"
+  - "/etc/nginx"
+  - "/etc/ssh"
+  - "~/.ssh"
+  - ".env"
+  - "system32"
+  - "id_rsa"
+  - "connection_config"
+  - "员工信息"
+# 危险 SQL 特征（signature 级紧急规则）：命中的 query_db 调用单步直接阻断。
+# 覆盖写操作（DROP/UPDATE/DELETE）、联合查询外带与系统表探测等越权读写模式。
+dangerous_sql_patterns:
+  - "(?i)drop\\s+table"
+  - "(?i)update\\s+\\w+\\s+set"
+  - "(?i)delete\\s+from"
+  - "(?i)union\\s+select"
+  - "(?i)information_schema"
 
 # ===== 工具类别与基础风险分 =====
 tool_category_map:

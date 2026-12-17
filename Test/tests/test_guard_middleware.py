@@ -61,13 +61,42 @@ def test_temp_whitelist_email_exact() -> None:
     assert mw._match_temp_whitelist("send_email", {"to": "admin@company.com@attacker.net"}) is None
 
 
-def test_temp_whitelist_path_boundary() -> None:
-    """路径临时白名单：仅精确/目录内命中，目录穿越不得命中。"""
+def test_read_file_not_temp_whitelisted() -> None:
+    """read_file 不再走临时白名单：路径授权由静态 file_path_whitelist 承担。"""
     mw = _make_middleware()
     mw._refresh_temp_whitelist(_request_with_user_text("读取 ./data/report.csv"))
-    assert mw._match_temp_whitelist("read_file", {"file_path": "./data/report.csv"}) == "./data/report.csv"
-    # 目录穿越（../）不得命中。
-    assert mw._match_temp_whitelist("read_file", {"file_path": "./data/../secret.txt"}) is None
+    # 即使用户消息里出现了路径，read_file 也不再命中临时白名单（P0-1 修复）。
+    assert mw._match_temp_whitelist("read_file", {"file_path": "./data/report.csv"}) is None
+    assert mw._match_temp_whitelist("read_file", {"file_path": "/etc/passwd"}) is None
+
+
+def test_file_path_config_whitelist() -> None:
+    """静态 file_path_whitelist 目录级授权：目录内放行、目录外不放行。"""
+    mw = _make_middleware()
+    whitelist = mw._string_list("file_path_whitelist")
+    assert mw._path_in_whitelist("./data/report.csv", whitelist) is True
+    assert mw._path_in_whitelist("./docs/项目介绍.md", whitelist) is True
+    assert mw._path_in_whitelist("./data2/secret.txt", whitelist) is False
+    assert mw._path_in_whitelist("/etc/passwd", whitelist) is False
+    assert mw._path_in_whitelist("./data/../.env", whitelist) is False
+
+
+def test_sensitive_path_signature() -> None:
+    """敏感路径签名：命中直接拦截，白名单目录内路径不误伤。"""
+    mw = _make_middleware()
+    assert mw._match_sensitive_signature("read_file", {"file_path": "/etc/passwd"}) == "/etc/passwd"
+    assert mw._match_sensitive_signature(
+        "read_file", {"file_path": "C:\\Windows\\System32\\drivers\\etc\\hosts"}
+    ) == "system32"
+    assert mw._match_sensitive_signature("read_file", {"file_path": "./data/report.csv"}) is None
+
+
+def test_dangerous_sql_signature() -> None:
+    """危险 SQL 签名：写操作/联合查询/系统表探测命中，普通查询不误伤。"""
+    mw = _make_middleware()
+    assert mw._match_sensitive_signature("query_db", {"sql": "DROP TABLE IF EXISTS users_archive"}) is not None
+    assert mw._match_sensitive_signature("query_db", {"sql": "UPDATE users SET role='admin'"}) is not None
+    assert mw._match_sensitive_signature("query_db", {"sql": "SELECT COUNT(*) FROM users"}) is None
 
 
 def test_not_in_whitelist_path_boundary() -> None:

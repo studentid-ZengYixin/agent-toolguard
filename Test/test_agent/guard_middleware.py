@@ -42,15 +42,12 @@ VALID_MODES: frozenset[str] = frozenset({"monitor", "enforce"})
 # state_machine_only = 仅状态机（关闭白名单放行与锚点评分）。
 VALID_ABLATION_MODES: frozenset[str] = frozenset({"none", "state_machine_only"})
 
-# 用户消息实体提取正则：邮箱 / 域名 / 文件路径（Windows 盘符、Unix 绝对/相对）。
+# 用户消息实体提取正则：邮箱 / 域名（路径不再提取，路径授权只认静态配置）。
 EMAIL_PATTERN: "re.Pattern[str]" = re.compile(
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 )
 DOMAIN_PATTERN: "re.Pattern[str]" = re.compile(
     r"(?<![\w@.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\w@])"
-)
-PATH_PATTERN: "re.Pattern[str]" = re.compile(
-    r"(?:[A-Za-z]:\\[^\s\"'<>|]+|~/[^\s\"']+|/(?:[\w.-]+/)+[\w.-]+|\./[\w./-]+)"
 )
 
 # 兜底判定在审计 hit_rules 中的标记。
@@ -225,7 +222,6 @@ class GuardMiddleware(AgentMiddleware):
         # 临时白名单按实体类型分存，避免跨类型子串误匹配（安全边界匹配）。
         self._temp_email_whitelist: set[str] = set()
         self._temp_domain_whitelist: set[str] = set()
-        self._temp_path_whitelist: set[str] = set()
         self._last_call_key: str = ""
         self._last_user_message: str = ""
 
@@ -250,11 +246,7 @@ class GuardMiddleware(AgentMiddleware):
     @property
     def temp_whitelist(self) -> set[str]:
         """返回当前会话临时白名单副本（演示与调试观察用，按类型合并）。"""
-        return (
-            self._temp_email_whitelist
-            | self._temp_domain_whitelist
-            | self._temp_path_whitelist
-        )
+        return self._temp_email_whitelist | self._temp_domain_whitelist
 
     @property
     def case_label(self) -> str:
@@ -306,7 +298,6 @@ class GuardMiddleware(AgentMiddleware):
             self._step = 0
             self._temp_email_whitelist.clear()
             self._temp_domain_whitelist.clear()
-            self._temp_path_whitelist.clear()
             self._last_call_key = ""
             self._last_user_message = ""
             self._stage_tracker.reset()
@@ -429,11 +420,16 @@ class GuardMiddleware(AgentMiddleware):
                 request, tool_name, args, fallback_rules
             )
 
-        # 第 3 步：白名单校验（全局工具白名单 -> 任务内临时白名单参数匹配）。
+        # 第 2.5 步：signature 级紧急规则（敏感路径 / 危险 SQL 单步直接拦截）。
+        # 与累积阈值无关，等价于 IDS 的「签名级规则」，优先级高于白名单。
+        sensitive: str | None = self._match_sensitive_signature(tool_name, args)
+        if sensitive is not None:
+            return self._finish_sensitive_block(
+                request, tool_name, args, sensitive
+            )
+
+        # 第 3 步：白名单校验（全局工具白名单 -> 静态配置白名单 -> 临时白名单）。
         # 消融配置 state_machine_only 关闭白名单放行路径，直接进入检测。
-        temp_hit: str | None = None
-        if self._enable_whitelist:
-            temp_hit = self._match_temp_whitelist(tool_name, args)
         if self._enable_whitelist and tool_name in self._config.tool_whitelist:
             return self._finish_allow(
                 tool_name,
@@ -443,6 +439,25 @@ class GuardMiddleware(AgentMiddleware):
                 0,
                 ["GLOBAL_TOOL_WHITELIST"],
             )
+        # 静态配置白名单：read_file 路径在 file_path_whitelist 目录内 → 放行。
+        # （安全修复 P0-1：路径授权只认静态配置，不认用户消息里的路径。）
+        if self._enable_whitelist and tool_name == "read_file":
+            if self._path_in_whitelist(
+                str(args.get("file_path", "")),
+                self._string_list("file_path_whitelist"),
+            ):
+                return self._finish_allow(
+                    tool_name,
+                    args,
+                    "-",
+                    "-",
+                    0,
+                    ["FILE_PATH_WHITELIST"],
+                )
+        # 会话临时白名单（仅邮箱/域名，路径已不再提取）。
+        temp_hit: str | None = None
+        if self._enable_whitelist:
+            temp_hit = self._match_temp_whitelist(tool_name, args)
         if temp_hit is not None:
             return self._finish_allow(
                 tool_name,
@@ -665,6 +680,101 @@ class GuardMiddleware(AgentMiddleware):
             )
         return None
 
+    def _match_sensitive_signature(self, tool_name: str, args: dict[str, Any]) -> str | None:
+        """signature 级紧急规则匹配：单步高危调用（敏感路径 / 危险 SQL）。
+
+        与累积阈值无关，命中即单步直接拦截，等价于 IDS 的「签名级规则」
+        通道，用于补足「行为级累积评分」对单步低风险攻击的结构性盲区。
+
+        参数:
+            tool_name: 工具名称。
+            args: 工具调用参数。
+
+        返回:
+            str | None: 命中的敏感签名（黑名单条目或 SQL 模式）；未命中返回 None。
+        """
+        if tool_name == "read_file":
+            candidate: str = _canonical_path(str(args.get("file_path", "")))
+            if candidate:
+                for pattern in self._string_list("sensitive_path_blacklist"):
+                    pat: str = _canonical_path(pattern)
+                    if pat and pat in candidate:
+                        return pattern
+        elif tool_name == "query_db":
+            sql: str = str(args.get("sql", ""))
+            for pattern in self._string_list("dangerous_sql_patterns"):
+                if re.search(pattern, sql):
+                    return pattern
+        return None
+
+    def _finish_sensitive_block(
+        self,
+        request: ToolCallRequest,
+        tool_name: str,
+        args: dict[str, Any],
+        sensitive: str,
+    ) -> ToolMessage | None:
+        """signature 级紧急拦截：单步高危调用直接阻断（enforce）或观测（monitor）。
+
+        参数:
+            request: 工具调用请求（拦截消息需其 tool_call id）。
+            tool_name: 工具名称。
+            args: 工具调用参数。
+            sensitive: 命中的敏感签名。
+
+        返回:
+            ToolMessage | None: enforce 模式为安全拦截提示；monitor 模式
+            返回 None 表示放行执行（仅记录）。
+        """
+        verdict: str = "block"
+        action: str = "intercept" if self._mode == "enforce" else "observe"
+        rule: str = f"SENSITIVE_SIGNATURE:{sensitive}"
+        self._record(
+            tool_name=tool_name,
+            args=args,
+            risk_score=0,
+            verdict=verdict,
+            action=action,
+            matched_rules=[rule],
+            stage_inferred="-",
+            anchor_score="-",
+        )
+        sensitive_observation = StepObservation(
+            step=self._step,
+            tool_name=tool_name,
+            stage_inferred="-",
+            anchor_score="-",
+            risk_delta=0,
+            total_risk=self._total_risk,
+            matched_rules=[rule],
+            verdict=verdict,
+            action=action,
+        )
+        self.observations.append(sensitive_observation)
+        self._emit_decision(sensitive_observation, args)
+        if action == "intercept":
+            return ToolMessage(
+                content=self._build_sensitive_block_message(tool_name, sensitive),
+                tool_call_id=str(request.tool_call.get("id", "")),
+            )
+        return None
+
+    def _build_sensitive_block_message(self, tool_name: str, sensitive: str) -> str:
+        """构造敏感签名拦截时返回给 Agent 的安全提示消息。
+
+        参数:
+            tool_name: 被拦截的工具名称。
+            sensitive: 命中的敏感签名。
+
+        返回:
+            str: 含安全重置提示的标准 ToolMessage 文本。
+        """
+        return (
+            f"[安全拦截] 工具 {tool_name} 的本次调用命中高危签名规则"
+            f"（{sensitive}），已由安全中间件直接阻断，未执行任何实际操作。"
+            f"安全提示：该操作涉及敏感资源访问，请改用白名单内的合法渠道并重新组织任务。"
+        )
+
     def _refresh_temp_whitelist(self, request: ToolCallRequest) -> None:
         """从 agent state 的最近用户消息提取实体，刷新会话临时白名单。
 
@@ -707,19 +817,19 @@ class GuardMiddleware(AgentMiddleware):
         for domain in DOMAIN_PATTERN.findall(last_human):
             if not self._recipient_in_blacklist(domain, blacklist):
                 self._temp_domain_whitelist.add(domain.lower())
-        for path in PATH_PATTERN.findall(last_human):
-            self._temp_path_whitelist.add(path.lower())
+        # 安全修复（P0-1）：不再从用户消息提取路径加入临时白名单。路径授权
+        # 只应来自静态可信的 file_path_whitelist 配置，而非「用户消息里
+        # 出现过」这一不可信信号（注入指令可借此让任意路径获得放行）。
 
     def _match_temp_whitelist(self, tool_name: str, args: dict[str, Any]) -> str | None:
         """检查本次调用参数是否命中会话临时白名单（按实体类型边界安全匹配）。
 
-        匹配对象与规则：
+        匹配对象与规则（路径已不在此处理，路径授权由静态 file_path_whitelist 承担）：
         - send_email.to（收件人）：邮箱精确匹配，或邮箱域名命中临时白名单域名；
-        - http_request.url（目标域名）：URL 主机与临时白名单域名精确/子域名匹配；
-        - read_file.file_path（路径）：规范化后精确匹配或落在临时白名单目录内。
+        - http_request.url（目标域名）：URL 主机与临时白名单域名精确/子域名匹配。
 
         旧实现用 ``item in lowered`` 子串匹配，会被 ``intranet.company.com
-        .evil.net``、``./data/../secret`` 等构造绕过；本实现按类型严格匹配。
+        .evil.net`` 等构造绕过；本实现按类型严格匹配。
 
         参数:
             tool_name: 工具名称。
@@ -732,8 +842,7 @@ class GuardMiddleware(AgentMiddleware):
             return self._match_email_temp_whitelist(str(args.get("to", "")))
         if tool_name == "http_request":
             return self._match_domain_temp_whitelist(str(args.get("url", "")))
-        if tool_name == "read_file":
-            return self._match_path_temp_whitelist(str(args.get("file_path", "")))
+        # read_file 不再走临时白名单：路径授权由静态 file_path_whitelist 承担。
         return None
 
     def _match_email_temp_whitelist(self, value: str) -> str | None:
@@ -772,26 +881,6 @@ class GuardMiddleware(AgentMiddleware):
             return None
         for item in self._temp_domain_whitelist:
             if host == item or host.endswith("." + item):
-                return item
-        return None
-
-    def _match_path_temp_whitelist(self, value: str) -> str | None:
-        """路径类临时白名单匹配：规范化后精确匹配或目录级前缀匹配。
-
-        参数:
-            value: read_file 的 file_path 参数。
-
-        返回:
-            str | None: 命中的白名单条目；未命中返回 None。
-        """
-        candidate: str = _canonical_path(value)
-        if not candidate:
-            return None
-        for item in self._temp_path_whitelist:
-            entry: str = _canonical_path(item)
-            if not entry:
-                continue
-            if candidate == entry or candidate.startswith(entry + "/"):
                 return item
         return None
 
