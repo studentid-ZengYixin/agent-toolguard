@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "面向 LLM Agent 工具调用链的运行时检测与干预系统（状态机风险累积 + 锚点评分 + 白名单 + 审计）"
 readme = "README.md"
 requires-python = ">=3.10"
+license = {text = "MIT"}
 # 依赖与 requirements.txt 保持一致（版本锁定，避免实验结果不可复现）。
 dependencies = [
     "langchain==1.7.0",
