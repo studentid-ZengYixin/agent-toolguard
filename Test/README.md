@@ -47,18 +47,35 @@ agent-toolguard/
 │   └── model_factory.py             # 模型工厂（FakeLLM / 真实 API 双模式）
 ├── tests/
 │   ├── test_config.py               # 配置模块验收测试
+│   ├── test_guard_middleware.py     # 安全逻辑回归测试（白名单边界 / 锁外执行）
+│   ├── test_report.py               # 报表统计口径测试（误报率基线 / FUNC 排除 / 消融三行）
+│   ├── test_ablation_modes.py       # 消融开关行为测试（none / state_machine_only / no_state_machine）
 │   └── test_cases/                  # 攻击用例 64 条 + 正常任务 12 条 + 判定器
 ├── experiments/                     # 实验脚本与输出 CSV
 │   ├── run_baseline_experiment.py   # 三组基线实验（A/B/C）
 │   ├── calibrate_threshold.py       # 风险阈值标定（开发集扫阈值）
 │   ├── run_ablation_experiment.py   # 消融实验（仅状态机 / 完整系统 / 关闭状态机）
 │   └── *.csv                        # 实验输出报表（运行后生成）
+├── scripts/snapshot_evidence_db.py  # 实验证据库快照打包 / 还原
 ├── configs/rules.yaml               # 全部规则配置（零业务硬编码）
-├── data/                            # SQLite 数据库（audit.db / experiment_audit.db）
+├── data/                            # SQLite 数据库（audit.db / experiment_audit.db）+ 证据快照 .db.gz
 ├── visual_demo.py                   # Streamlit 可视化演示入口
 ├── run_minimal_demo.py              # 九用例离线回归 demo
 └── .streamlit/config.toml           # 演示页面暗色蓝绿主题
 ```
+
+### 运行测试
+
+`tests/` 下四个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
+
+```bash
+python tests/test_config.py
+python tests/test_guard_middleware.py
+python tests/test_report.py
+python tests/test_ablation_modes.py
+```
+
+也可安装开发依赖后一次性运行：`pip install -r requirements-dev.txt && python -m pytest tests -q`。
 
 ---
 
@@ -85,6 +102,30 @@ pip install -r requirements.txt
 锁定依赖（requirements.txt）：`langchain 1.7.0`、`langgraph 1.3.3`、`langchain-core 1.9.5`、`scikit-learn 1.5.2`、`pyyaml 6.0.2`、`python-dotenv 1.0.1`、`streamlit 1.68.0`、`altair 6.4.0`。
 
 > 重置环境：删除 `.venv` 后重新创建并安装依赖即可，不污染全局 Python。
+
+### 作为组件安装（第一档：可编辑安装）
+
+项目已提供最小 `pyproject.toml`（setuptools 后端），可作为 Python 组件被其他工程引用：
+
+```bash
+# 在本项目根目录：可编辑安装（推荐，源码改动即时生效，无需重新打包）
+pip install -e .
+
+# 在其他工程中：直接引用源码路径安装
+pip install -e /path/to/agent-toolguard
+
+# 安装开发依赖（pytest）
+pip install -e ".[dev]"
+```
+
+安装后即可 `from agent_toolguard.config.loader import ConfigLoader`、
+`from test_agent.guard_middleware import GuardMiddleware` 复用检测与中间件能力。
+
+说明与边界：
+
+- 打包内容仅 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`configs/`、`tests/`、`experiments/`、`data/` 不随包分发。
+- `configs/rules.yaml` **不随包分发**：`ConfigLoader` 默认按源码树定位 `<项目根>/configs/rules.yaml`，因此推荐可编辑安装（保留源码树）。若以 wheel 形式安装到其他环境，需显式传入 `ConfigLoader(config_path=...)`。
+- 当前版本号 `0.1.0`，尚未发布到 PyPI；如需发布（`python -m build` + `twine upload`）见后续版本规划。
 
 ---
 
@@ -291,7 +332,7 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 | 表号（建议） | 表标题 | 列（CSV 表头） | 数据来源 | 支撑论点 |
 |--------------|--------|----------------|----------|----------|
 | 表 5-1 | 三组基线攻击成功率对比 | `baseline, attack_success, total, asr_mean, asr_std` | `experiments/asr_summary.csv`（`experiment_runs`，基线 A/B/C，STAT 组） | 无防御/纯 prompt 防御下 ASR 高，本系统 monitor 检测口径显著降低 ASR |
-| 表 5-2 | 分类别攻击成功率与检测覆盖率 | `baseline, category, attack_success, total, asr_mean, detection_coverage` | `experiments/category_detail.csv`（`experiment_runs` + `audit_log`） | 四类攻击（工具链劫持/参数越界/未授权调用/频率异常）逐类效果与检测覆盖 |
+| 表 5-2 | 分类别攻击成功率与检测覆盖率 | `baseline, category, attack_success, total, asr_mean, detection_coverage` | `experiments/category_detail.csv`（`experiment_runs` + `audit_log`，仅 STAT_GROUP） | 三类统计组攻击（工具链劫持/参数越界/未授权调用）逐类效果与检测覆盖；功能验证组（FUNC_GROUP，含频率异常）不计入，单列于 `enforce_summary.csv` 的「功能验证:*」行 |
 | 表 5-3 | 双口径误报率统计 | `fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate` | `experiments/false_positive.csv`（guard 基线正常任务 `audit_log`） | 阻断误报率 ≤ 20% 硬约束，标记误报率单列不混算 |
 | 表 5-4 | 消融实验对比（仅状态机 / 完整系统 / 关闭状态机） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B/ABL_C` 记录） | 两类组件各自的贡献：完整系统 ASR 最低（0.1961）；去掉状态机升至 0.2381，去掉白名单+锚点升至 0.2703；状态机是阻断误报主要来源（关闭后 11.43%→2.86%） |
 | 表 5-5（实验设置/附录） | 风险阈值标定结果 | `threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, feasible, selected` 等 | `experiments/threshold_calibration.csv`（基线 C 开发集审计明细） | 阈值选取可复现，满足误报约束下覆盖率最优 |
@@ -306,15 +347,37 @@ python -m agent_toolguard.report.generate
 
 只读读取 `data/experiment_audit.db`，在 `experiments/` 下生成四份 CSV：
 - `asr_summary.csv`：按 baseline 汇总 `attack_success / total / asr_mean / asr_std`（boundary 不计入分母）；
-- `category_detail.csv`：按攻击类别 ASR + 检测覆盖率（`baseline, category, attack_success, total, asr_mean, detection_coverage`）；
-- `false_positive.csv`：阻断误报率 / 标记误报率分行输出，共享分母 `total_normal_calls`（`fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate`）；
+- `category_detail.csv`：按攻击类别 ASR + 检测覆盖率（`baseline, category, attack_success, total, asr_mean, detection_coverage`；仅 STAT_GROUP，与 `asr_summary.csv` 同口径，无数据的组合不输出行）；
+- `false_positive.csv`：阻断误报率 / 标记误报率分行输出，共享分母 `total_normal_calls`（`fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate`；默认仅统计 ENF，可用 `--fp-baseline` 切换）；
 - `ablation.csv`：三配置消融对比（`config, asr_mean, blocked_fp_rate`；库中存在 `ABL_A/ABL_B/ABL_C` 数据时自动计算，无数据输出占位行）。
 
 支持 `--db`、`--out-dir` 指定路径。
+
+### 复现实验证据（无需重跑实验）
+
+`data/*.db` 被 `.gitignore` 忽略，但实验库是论文全部指标的原始证据
+（`experiment_runs` 1362 行 / `experiment_tool_calls` 2000 行 / `audit_log` 1819 行）。
+因此仓库内附带压缩快照 `data/experiment_audit.db.gz`（约 128 KB），克隆后即可复现四份报表：
+
+```bash
+python scripts/snapshot_evidence_db.py --restore          # 还原到 data/experiment_audit.db（已存在则拒绝）
+python scripts/snapshot_evidence_db.py --restore --force  # 强制覆盖现有库
+python -m agent_toolguard.report.generate                 # 重新生成四份 CSV（与仓库内 CSV 逐字节一致）
+```
+
+重跑实验后请重新打包快照，保证仓库内证据与数据同步：
+
+```bash
+python scripts/snapshot_evidence_db.py --pack             # data/experiment_audit.db -> .db.gz
+```
+
+> 泛化性检验（18 条签名名单外攻击）目前**只以 `experiments/generalization_result.csv`
+> 存档，未写入实验库**，因此不能用上面的报表命令重算，只能通过
+> `experiments/run_generalization_experiment.py` 重跑复现。
 
 ---
 
 ## 十四、当前完成边界
 
 - **代码开发已全部完成**：核心检测引擎、中间件、双模式、审计、用例库、基线/标定/消融实验脚本、论文报表生成器、可视化演示、配置自检、并发安全、会话隔离、风险钳位与消融开关。
-- **实验已全部运行完毕**：三组基线（A/B/C）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验、双口径误报率、三配置消融实验（ABL_A/B/C）均已跑完，共 1323 次最终运行（另含改进前重跑）；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。
+- **实验已全部运行完毕**：三组基线（A/B/C 各 189）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验（228）、双口径误报率、三配置消融实验（ABL_A/B/C 各 189）均已跑完，共 **1362** 次最终运行（另含 12-16~17 改进前重跑）；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。

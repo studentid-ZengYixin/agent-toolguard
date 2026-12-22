@@ -1,0 +1,9 @@
+# 开发/测试依赖（不参与运行时，pip install -r requirements-dev.txt）
+# 说明：tests/ 下全部测试均为「可直接 python 运行的脚本」，不装 pytest 也能跑：
+#   python tests/test_config.py
+#   python tests/test_guard_middleware.py
+#   python tests/test_report.py
+#   python tests/test_ablation_modes.py
+# 装了 pytest 后可一次性运行：python -m pytest tests -q
+-r requirements.txt
+pytest==8.3.4

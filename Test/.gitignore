@@ -3,6 +3,8 @@
 venv/
 
 # sqlite数据库文件
+# 注：data/experiment_audit.db.gz 是实验证据快照（由 scripts/snapshot_evidence_db.py
+# 生成），刻意纳入版本库以便他人复现论文报表，故不忽略 *.gz。
 data/*.db
 
 # python缓存
@@ -10,6 +12,11 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+
+# 打包产物（pip install -e . / build 生成的元数据目录）
+*.egg-info/
+build/
+dist/
 
 # 数据目录下的临时审计导出（审计库导出、用例导出）
 # 注：experiments/*.csv 是论文核心证据，需纳入版本库，故不用全局 *.csv 忽略。

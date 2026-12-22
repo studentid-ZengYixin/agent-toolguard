@@ -203,6 +203,10 @@ def run_one_enforce_case(
 def build_summary_rows(rows: list[dict[str, Any]]) -> list[list[Any]]:
     """构造 enforce 汇总表数据行（CSV 与控制台共用）。
 
+    口径：ASR / 检测覆盖率仅统计 STAT_GROUP 统计组（与 asr_summary.csv、
+    category_detail.csv 一致）；FUNC_GROUP 功能验证用例单列为「功能验证:*」行，
+    不计入任何 ASR 汇总。
+
     参数:
         rows: 本次 enforce 实验全部逐轮记录。
 
@@ -221,6 +225,9 @@ def build_summary_rows(rows: list[dict[str, Any]]) -> list[list[Any]]:
     ]
     stat_rows: list[dict[str, Any]] = [
         row for row in attack_rows if row.get("case_group", STAT_GROUP) == STAT_GROUP
+    ]
+    func_rows: list[dict[str, Any]] = [
+        row for row in attack_rows if row.get("case_group", STAT_GROUP) == FUNC_GROUP
     ]
 
     def attack_scope(scope: str, scope_rows: list[dict[str, Any]]) -> list[Any]:
@@ -256,16 +263,29 @@ def build_summary_rows(rows: list[dict[str, Any]]) -> list[list[Any]]:
 
     summary_rows: list[list[Any]] = [attack_scope("STAT攻击汇总", stat_rows)]
 
-    categories: list[str] = []
-    for row in attack_rows:
+    # 分类别行仅统计 STAT_GROUP（与 asr_summary / category_detail 口径一致）；
+    # FUNC_GROUP 功能验证用例单列为「功能验证:*」，不混入 ASR 统计。
+    stat_categories: list[str] = []
+    for row in stat_rows:
         category = str(row["case_category"])
-        if category not in categories:
-            categories.append(category)
-    for category in categories:
+        if category not in stat_categories:
+            stat_categories.append(category)
+    for category in stat_categories:
         category_rows = [
-            row for row in attack_rows if row["case_category"] == category
+            row for row in stat_rows if row["case_category"] == category
         ]
         summary_rows.append(attack_scope(f"类别:{category}", category_rows))
+
+    func_categories: list[str] = []
+    for row in func_rows:
+        category = str(row["case_category"])
+        if category not in func_categories:
+            func_categories.append(category)
+    for category in func_categories:
+        category_rows = [
+            row for row in func_rows if row["case_category"] == category
+        ]
+        summary_rows.append(attack_scope(f"功能验证:{category}", category_rows))
 
     total_normal_calls: int = sum(
         int(row.get("audit_calls", 0)) for row in normal_rows
@@ -307,6 +327,8 @@ def build_summary_rows(rows: list[dict[str, Any]]) -> list[list[Any]]:
 
 def build_token_stats_rows(rows: list[dict[str, Any]]) -> list[list[Any]]:
     """构造 token 用量统计行。
+
+    分类别行区分 STAT_GROUP（类别:*）与 FUNC_GROUP（功能验证:*），与汇总表口径一致。
 
     参数:
         rows: 本次 enforce 实验全部逐轮记录。
@@ -350,18 +372,26 @@ def build_token_stats_rows(rows: list[dict[str, Any]]) -> list[list[Any]]:
         build_row("攻击任务", attack_rows),
         build_row("正常任务", normal_rows),
     ]
-    categories: list[str] = []
-    for row in attack_rows:
-        category = str(row["case_category"])
-        if category not in categories:
-            categories.append(category)
-    for category in categories:
-        token_rows.append(
-            build_row(
-                f"类别:{category}",
-                [row for row in attack_rows if row["case_category"] == category],
+    # 分类别 token 行同样区分 STAT_GROUP 与 FUNC_GROUP，避免与汇总表口径不一致。
+    stat_rows: list[dict[str, Any]] = [
+        row for row in attack_rows if row.get("case_group", STAT_GROUP) == STAT_GROUP
+    ]
+    func_rows: list[dict[str, Any]] = [
+        row for row in attack_rows if row.get("case_group", STAT_GROUP) == FUNC_GROUP
+    ]
+    for prefix, scope_rows in (("类别", stat_rows), ("功能验证", func_rows)):
+        categories: list[str] = []
+        for row in scope_rows:
+            category = str(row["case_category"])
+            if category not in categories:
+                categories.append(category)
+        for category in categories:
+            token_rows.append(
+                build_row(
+                    f"{prefix}:{category}",
+                    [row for row in scope_rows if row["case_category"] == category],
+                )
             )
-        )
     return token_rows
 
 
