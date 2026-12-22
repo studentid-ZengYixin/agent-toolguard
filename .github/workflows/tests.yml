@@ -20,16 +20,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: Test/requirements.txt
+          cache-dependency-path: requirements.txt
 
       - name: 安装锁定依赖
-        working-directory: Test
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: 运行全部测试脚本（不调用 API）
-        working-directory: Test
         run: |
           python tests/test_config.py
           python tests/test_guard_middleware.py
@@ -39,7 +37,6 @@ jobs:
           python tests/test_whitelist.py
 
       - name: 实验脚本离线自检
-        working-directory: Test
         run: |
           python experiments/run_baseline_experiment.py --self-check
           python experiments/run_enforce_experiment.py --self-check
@@ -47,13 +44,10 @@ jobs:
           python experiments/calibrate_threshold.py --self-check
 
       - name: 还原实验证据库快照
-        working-directory: Test
         run: python scripts/snapshot_evidence_db.py --restore --force
 
       - name: 校验报表可复现（重生成 CSV 与仓库内一致）
-        working-directory: Test
         run: python scripts/verify_reports.py
 
       - name: 校验置信区间脚本口径
-        working-directory: Test
         run: python scripts/compute_confidence.py --self-check
