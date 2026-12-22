@@ -300,6 +300,7 @@ def build_guard_middlewares(
     audit_logger: SqliteAuditLogger,
     case_label: str = "-",
     guard_mode: str = "monitor",
+    ablation_mode: str | None = None,
 ) -> list[Any]:
     """构建本系统中间件组合（monitor / enforce 共用，仅切换 guard_mode）。
 
@@ -314,6 +315,8 @@ def build_guard_middlewares(
         audit_logger: SQLite 审计接收器。
         case_label: 本轮用例标签（写入审计 case_label 字段）。
         guard_mode: 运行模式（monitor / enforce）。
+        ablation_mode: 消融配置覆盖（none / state_machine_only /
+            no_state_machine）；None 时使用 rules.yaml 默认值。
 
     返回:
         list[Any]: [GuardMiddleware, ToolCallRecorderMiddleware]。
@@ -324,6 +327,7 @@ def build_guard_middlewares(
         sinks=[audit_logger],
         mode_override=guard_mode,
         case_label=case_label,
+        ablation_mode=ablation_mode,
     )
     # 显式会话重置：确保每条用例从零风险分、空临时白名单开始。
     guard.reset_session(session_id=session_id, case_label=case_label)

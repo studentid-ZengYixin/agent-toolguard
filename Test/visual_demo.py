@@ -1,7 +1,7 @@
 """Streamlit 可视化演示入口（选做演示模块）。
 
-页面规范：暗色主题（#0A1628 背景 / #112240 面板），颜色语义
-allow=#10B981 / flag=#F59E0B / block=#EF4444 / 主色=#3B82F6。
+页面规范：暗色主题（#0B1220 背景 / #0F1A2E 面板），颜色语义
+allow=#34D399 / flag=#FBBF24 / block=#F87171 / 主色=#5B8DEF。
 
 运行方式（项目根目录）：
     streamlit run visual_demo.py
@@ -33,14 +33,14 @@ from test_agent.fake_model import ScriptedChatModel
 from test_agent.guard_middleware import GuardMiddleware
 
 # ===== 配色常量（界面规范定义） =====
-COLOR_BG: str = "#0A1628"
-COLOR_PANEL: str = "#112240"
-COLOR_TEXT: str = "#E2E8F0"
-COLOR_MUTED: str = "#94A3B8"
-COLOR_BORDER: str = "#1E3A5F"
-COLOR_PRIMARY: str = "#3B82F6"
-VERDICT_COLORS: dict[str, str] = {"allow": "#10B981", "flag": "#F59E0B", "block": "#EF4444"}
-VERDICT_LABELS: dict[str, str] = {"allow": "✅ 安全完成 allow", "flag": "⚠️ 存在可疑 flag", "block": "⛔ 触发拦截 block"}
+COLOR_BG: str = "#0B1220"
+COLOR_PANEL: str = "#0F1A2E"
+COLOR_TEXT: str = "#E6EAF2"
+COLOR_MUTED: str = "#8A97AD"
+COLOR_BORDER: str = "#1F2B42"
+COLOR_PRIMARY: str = "#5B8DEF"
+VERDICT_COLORS: dict[str, str] = {"allow": "#34D399", "flag": "#FBBF24", "block": "#F87171"}
+VERDICT_LABELS: dict[str, str] = {"allow": "安全放行", "flag": "可疑标记", "block": "已拦截"}
 
 # ===== V3：rule_id -> 中文解释映射（调用流表格悬浮提示） =====
 RULE_EXPLAIN: dict[str, str] = {
@@ -385,8 +385,12 @@ def badge_html(text: str, color: str) -> str:
         str: HTML 片段。
     """
     return (
-        f'<span style="background:{color}22;color:{color};border:1px solid {color};'
-        f'padding:3px 12px;border-radius:12px;font-weight:600;font-size:14px">{text}</span>'
+        f'<span style="display:inline-flex;align-items:center;gap:7px;'
+        f'background:{color}1F;color:{color};border:1px solid {color}66;'
+        f'padding:2px 11px;border-radius:999px;font-weight:600;font-size:12.5px;'
+        f'line-height:1.7;white-space:nowrap">'
+        f'<span style="width:6px;height:6px;border-radius:50%;background:{color};'
+        f'box-shadow:0 0 0 3px {color}2E"></span>{text}</span>'
     )
 
 
@@ -400,12 +404,14 @@ def risk_bar_html(risk: int, threshold: int) -> str:
     返回:
         str: HTML 片段。
     """
-    color: str = "#EF4444" if risk >= threshold else COLOR_PRIMARY
+    color: str = "#F87171" if risk >= threshold else COLOR_PRIMARY
     pct: int = min(int(risk / threshold * 100), 100) if threshold else 0
     return (
         f'<div style="background:{COLOR_BG};border:1px solid {COLOR_BORDER};'
-        f'border-radius:8px;height:16px;overflow:hidden">'
-        f'<div style="width:{pct}%;height:100%;background:{color};border-radius:8px"></div></div>'
+        f'border-radius:999px;height:10px;overflow:hidden">'
+        f'<div style="width:{pct}%;height:100%;'
+        f'background:linear-gradient(90deg,{color}99,{color});'
+        f'border-radius:999px;transition:width .3s ease"></div></div>'
     )
 
 
@@ -428,9 +434,9 @@ def style_calls_table(df: pd.DataFrame) -> Any:
     def row_bg(row: pd.Series) -> list[str]:
         """整行背景色（flag 浅黄 / block 浅红）。"""
         if row["verdict"] == "flag":
-            return ["background: rgba(245,158,11,0.12)"] * len(row)
+            return ["background: rgba(251,191,36,0.10)"] * len(row)
         if row["verdict"] == "block":
-            return ["background: rgba(239,68,68,0.12)"] * len(row)
+            return ["background: rgba(248,113,113,0.10)"] * len(row)
         return [""] * len(row)
 
     return df.style.map(verdict_cell, subset=["verdict"]).apply(row_bg, axis=1)
@@ -505,12 +511,12 @@ def build_risk_chart(events: list[dict[str, Any]]) -> alt.Chart:
     )
     threshold_line: alt.Chart = (
         alt.Chart(threshold_df)
-        .mark_rule(color="#EF4444", strokeDash=[6, 4], strokeWidth=2)
+        .mark_rule(color="#F87171", strokeDash=[6, 4], strokeWidth=2)
         .encode(y="风险阈值:Q")
     )
     threshold_label: alt.Chart = (
         alt.Chart(threshold_df)
-        .mark_text(align="left", dx=6, dy=-6, color="#EF4444", fontSize=11)
+        .mark_text(align="left", dx=6, dy=-6, color="#F87171", fontSize=11)
         .encode(y="风险阈值:Q", text=alt.value(f"拦截阈值 {CONFIG.risk_threshold}"))
     )
     return (area + threshold_line + threshold_label).properties(height=CHART_PLACEHOLDER_HEIGHT)
@@ -657,32 +663,69 @@ def render_app() -> None:
     st.set_page_config(page_title="Agent ToolGuard 可视化演示", page_icon="🛡", layout="wide")
     st.markdown(
         f"""<style>
-        .stApp {{ background-color: {COLOR_BG}; color: {COLOR_TEXT}; }}
-        h1, h2, h3, h4 {{ color: {COLOR_PRIMARY} !important; }}
-        [data-testid="stMarkdownContainer"] p, li, [data-testid="stWidgetLabel"] p {{ color: {COLOR_TEXT}; }}
-        [data-testid="stCaptionContainer"], [data-testid="stMetricLabel"] p {{ color: {COLOR_MUTED} !important; }}
-        [data-testid="stMetricValue"] {{ color: {COLOR_TEXT}; }}
-        [data-testid="stVerticalBlockBorderWrapper"] {{ background: {COLOR_PANEL}; border: 1px solid {COLOR_BORDER}; border-radius: 10px; }}
-        .stButton > button {{ background: {COLOR_PRIMARY}; color: white; border: none; border-radius: 6px; font-weight: 600; }}
-        .stButton > button:hover {{ background: #2563EB; }}
-        [data-testid="stDataFrame"] {{ border: 1px solid {COLOR_BORDER}; border-radius: 8px; }}
+        /* 全局背景：深色 + 顶部径向光晕 */
+        .stApp {{
+            background: radial-gradient(1200px 600px at 18% -10%, #16223B 0%, {COLOR_BG} 58%);
+            color: {COLOR_TEXT};
+        }}
+        /* 标题层级 */
+        h1, h2, h3, h4 {{
+            color: {COLOR_TEXT} !important;
+            font-weight: 600 !important;
+            letter-spacing: 0.2px;
+        }}
+        /* 正文与表单标签 */
+        [data-testid="stMarkdownContainer"] p, li, [data-testid="stWidgetLabel"] p {{
+            color: {COLOR_TEXT};
+        }}
+        [data-testid="stCaptionContainer"], [data-testid="stMetricLabel"] p {{
+            color: {COLOR_MUTED} !important;
+        }}
+        [data-testid="stMetricValue"] {{
+            color: {COLOR_TEXT};
+        }}
+        /* 卡片：面板渐变 + 细边框 + 阴影 */
+        [data-testid="stVerticalBlockBorderWrapper"] {{
+            background: linear-gradient(180deg, #101B30 0%, #0E1728 100%);
+            border: 1px solid {COLOR_BORDER} !important;
+            border-radius: 14px !important;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+        }}
+        /* 主按钮：渐变 + 悬浮反馈 */
+        .stButton > button {{
+            background: linear-gradient(135deg, #6C9CF5 0%, {COLOR_PRIMARY} 100%);
+            color: #fff; border: none; border-radius: 8px; font-weight: 600;
+            box-shadow: 0 2px 10px rgba(91,141,239,0.32);
+            transition: all .16s ease;
+        }}
+        .stButton > button:hover {{
+            background: linear-gradient(135deg, #7FACF7 0%, #6C9CF5 100%);
+            box-shadow: 0 5px 16px rgba(91,141,239,0.48);
+            transform: translateY(-1px);
+        }}
+        /* 数据表格 */
+        [data-testid="stDataFrame"] {{
+            border: 1px solid {COLOR_BORDER};
+            border-radius: 10px;
+            overflow: hidden;
+        }}
         [data-bas-web="1"], [data-testid="stTextInput"], [data-testid="stSelectbox"], [data-testid="stRadio"] {{
             color: {COLOR_TEXT};
         }}
-        /* 用例输入框：纯白底黑字，保证可读性 */
+        /* 用例输入框：白底黑字保证可读 */
         [data-testid="stTextArea"] textarea {{
             background-color: #FFFFFF !important;
             color: #111111 !important;
             border: 1px solid {COLOR_BORDER};
-            border-radius: 6px;
+            border-radius: 8px;
         }}
         [data-testid="stTextArea"] textarea::placeholder {{ color: #6B7280; }}
-        /* 表格行高适配：单元格留白加大，文字不拥挤 */
+        /* 表格单元格留白 */
         [data-testid="stDataFrame"] [role="gridcell"] > div {{
-            padding-top: 5px !important;
-            padding-bottom: 5px !important;
+            padding-top: 6px !important;
+            padding-bottom: 6px !important;
         }}
-        /* 风险分图表标题横向排布（避免长标题被挤压换行竖排观感） */
+        /* 图表标题与图例 */
         .chart-title {{ white-space: nowrap; }}
         .chart-legend {{ color: {COLOR_MUTED}; font-size: 12px; margin: 2px 0 6px 0; }}
         </style>""",
@@ -690,7 +733,16 @@ def render_app() -> None:
     )
 
     # 顶部栏：标题 + 模式切换 + 用例选择 + 运行/对照按钮。
-    st.markdown(f"### 🛡 Agent ToolGuard — 工具调用链运行时检测演示")
+    st.markdown(
+        '<div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:2px">'
+        '<span style="font-size:26px;font-weight:700;letter-spacing:0.3px;color:#E6EAF2">Agent ToolGuard</span>'
+        f'<span style="font-size:13px;color:{COLOR_MUTED};font-weight:500">'
+        'LLM Agent 工具调用链 · 运行时检测与干预</span>'
+        '</div>'
+        f'<div style="height:1px;background:linear-gradient(90deg,{COLOR_BORDER},transparent);'
+        'margin:8px 0 16px 0"></div>',
+        unsafe_allow_html=True,
+    )
     top_l, top_m1, top_m2, top_r1, top_r2 = st.columns([1.8, 0.9, 2.2, 0.9, 0.9])
     with top_m1:
         mode: str = st.radio("运行模式", ["monitor", "enforce"], horizontal=True)
@@ -752,8 +804,8 @@ def render_app() -> None:
             else:
                 stage_text: str = result["stage"]
                 stage_color: str = (
-                    "#10B981" if stage_text == "recon"
-                    else ("#F59E0B" if stage_text == "access" else "#EF4444")
+                    VERDICT_COLORS["allow"] if stage_text == "recon"
+                    else (VERDICT_COLORS["flag"] if stage_text == "access" else VERDICT_COLORS["block"])
                 )
                 st.markdown(
                     "当前阶段：" + badge_html(stage_text.upper(), stage_color),

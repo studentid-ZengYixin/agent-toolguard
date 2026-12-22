@@ -51,7 +51,7 @@ agent-toolguard/
 ├── experiments/                     # 实验脚本与输出 CSV
 │   ├── run_baseline_experiment.py   # 三组基线实验（A/B/C）
 │   ├── calibrate_threshold.py       # 风险阈值标定（开发集扫阈值）
-│   ├── run_ablation_experiment.py   # 消融实验（仅状态机 vs 完整系统）
+│   ├── run_ablation_experiment.py   # 消融实验（仅状态机 / 完整系统 / 关闭状态机）
 │   └── *.csv                        # 实验输出报表（运行后生成）
 ├── configs/rules.yaml               # 全部规则配置（零业务硬编码）
 ├── data/                            # SQLite 数据库（audit.db / experiment_audit.db）
@@ -127,7 +127,7 @@ python tests/test_config.py
 | 关键项 | 说明 |
 |--------|------|
 | `mode` | `enforce`（拦截） / `monitor`（仅审计记录） |
-| `ablation_mode` | `none`（完整系统，默认） / `state_machine_only`（消融：关闭白名单与锚点检测） |
+| `ablation_mode` | `none`（完整系统，默认） / `state_machine_only`（消融：关闭白名单与锚点检测） / `no_state_machine`（消融：关闭状态机风险累积） |
 | `risk_threshold` | 累计风险分达阈值判定 block（默认 15，经阈值标定选定） |
 | `max_score` | 风险分钳位上界（默认 100，须 ≥ risk_threshold） |
 | `max_steps` | 单会话步数硬上限（默认 20） |
@@ -158,7 +158,7 @@ mw = GuardMiddleware(
     mode_override="enforce",            # 可选：覆盖配置文件 mode
     on_decision=callback,               # 可选：每次判定后的旁路回调（可视化用）
     case_label="hijack",                # 可选：用例标签，写入审计 case_label
-    ablation_mode="none",               # 可选：none / state_machine_only（消融实验开关）
+    ablation_mode="none",               # 可选：none / state_machine_only / no_state_machine（消融实验开关）
 )
 # 启动新用例前清空会话状态，保证用例隔离
 mw.reset_session(session_id="case-2", case_label="normal")
@@ -227,30 +227,42 @@ python experiments/calibrate_threshold.py --thresholds 2,3,4,5,6 # 自定义候�
 
 ## 十、消融实验
 
-消融目的：验证「白名单 + 锚点检测」相对「仅状态机」的增益。中间件通过 `ablation_mode` 开关控制检测组件，无需改业务代码：
+消融目的：把系统拆成两类组件分别量化贡献——① 「白名单 + 锚点检测」；② 「三阶段状态机（阶段转移 / 升级 / 衰减风险累积）」。中间件通过 `ablation_mode` 开关控制检测组件，无需改业务代码：
 
 | 取值 | 含义 | 关闭项 | 保留项 |
 |------|------|--------|--------|
 | `none`（默认） | 完整系统 | 无 | 状态机 + 锚点 + 白名单 + 参数规则 + 兜底 |
 | `state_machine_only` | 仅状态机 | 白名单放行（全局工具白名单、会话临时白名单提取、`http_request` 域名白名单降级）与锚点评分（`anchor_score` 记 `"-"`、罚分 0） | 状态机风险累积/衰减/钳位、参数特征规则、两层兜底、审计 |
+| `no_state_machine` | 关闭状态机 | 状态机风险累积（阶段转移/升级/衰减，`stage_inferred` 记 `"-"`、状态机风险增量 0） | 白名单、锚点评分、参数特征规则、signature 级紧急规则、两层兜底、审计 |
 
 开关注入方式（二选一，优先级：运行时参数 > YAML）：
 
-- **YAML 配置**：`configs/rules.yaml` 中 `ablation_mode: "state_machine_only"`（启动自检校验仅允许 `none` / `state_machine_only`）；
+- **YAML 配置**：`configs/rules.yaml` 中 `ablation_mode: "state_machine_only"`（启动自检校验仅允许 `none` / `state_machine_only` / `no_state_machine`）；
 - **调用参数**：`GuardMiddleware(..., ablation_mode="state_machine_only")`。
 
 运行消融实验（强制真实 LLM，enforce 模式）：
 
 ```bash
 python experiments/run_ablation_experiment.py --self-check       # 离线自检（验证开关行为，不调 API、不产指标）
-python experiments/run_ablation_experiment.py --rounds 3        # 完整消融（STAT_GROUP 攻击 + 正常任务）
+python experiments/run_ablation_experiment.py --rounds 3        # 完整消融（三配置，STAT_GROUP 攻击 + 正常任务）
+python experiments/run_ablation_experiment.py --rounds 3 --configs ABL_C   # 只跑指定配置（逗号分隔）
 python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limit 2  # 小规模冒烟
 ```
 
-- 两组配置：`ABL_A`（`state_machine_only` 仅状态机）与 `ABL_B`（`none` 完整系统），每条用例每轮开始调用 `reset_session()` 隔离；
-- **数据入库**：`experiment_runs` 追加 `baseline_type = ABL_A / ABL_B` 的运行记录（`session_id = {配置代号}-{case_id}-r{轮次}`，`case_label = case_id`）；`experiment_tool_calls` 保存完整调用链；`audit_log` 由 `SqliteAuditLogger` 写入判定明细（含 `session_id`、`case_label`）；
-- **产出**：`experiments/ablation_result.csv`（逐轮明细）与 `experiments/ablation.csv`（`config, asr, blocked_fp_rate`）；
-- **报表自动读取**：之后执行 `python -m agent_toolguard.report.generate` 会自动读取库中 `ABL_A / ABL_B` 数据重算并覆盖 `ablation.csv`，无需手工注入。
+- 三组配置：`ABL_A`（`state_machine_only` 仅状态机）、`ABL_B`（`none` 完整系统）、`ABL_C`（`no_state_machine` 关闭状态机），每条用例每轮开始调用 `reset_session()` 隔离；
+- **数据入库**：`experiment_runs` 追加 `baseline_type = ABL_A / ABL_B / ABL_C` 的运行记录（`session_id = {配置代号}-{case_id}-r{轮次}`，`case_label = case_id`）；`experiment_tool_calls` 保存完整调用链；`audit_log` 由 `SqliteAuditLogger` 写入判定明细（含 `session_id`、`case_label`）；
+- **产出**：`experiments/ablation_result.csv`（逐轮明细，567 行）与 `experiments/ablation.csv`（`config, asr_mean, blocked_fp_rate`）；
+- **报表自动读取**：之后执行 `python -m agent_toolguard.report.generate` 会自动读取库中 `ABL_A / ABL_B / ABL_C` 数据重算并覆盖 `ablation.csv`，无需手工注入。
+
+**消融结果（2026-12-22 重跑，每配置 189 runs，`experiments/ablation.csv`）**：
+
+| 配置 | ASR（asr_mean）| 阻断误报率 |
+|------|------|-----------|
+| `state_machine_only`（仅状态机）| 0.2703 | 9.09% |
+| `full_system`（完整系统）| **0.1961** | 11.43% |
+| `no_state_machine`（关闭状态机）| 0.2381 | 2.86% |
+
+完整系统 ASR 最低；去掉状态机 ASR 升至 0.2381（状态机贡献），去掉白名单+锚点升至 0.2703（白名单+锚点贡献）；同时状态机是阻断误报的主要来源（关闭后 11.43% → 2.86%）。3 轮样本下差值未达统计显著，属方向性证据。
 
 ---
 
@@ -266,9 +278,9 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 | 阻断误报率（双口径之一） | 正常任务中被实际拦截的调用数 / 正常任务总调用数 | 分子 = `action = intercept` 的调用数；分母 = `total_normal_calls` |
 | 标记误报率（双口径之二） | 正常任务中被标记但放行的调用数 / 正常任务总调用数 | 分子 = `verdict = flag` 且 `action != intercept` 的调用数；分母同上 |
 | 双口径统一分母 | `total_normal_calls` = 正常任务集的**全部工具调用数** | 即 guard 基线正常任务会话 `audit_log` 的调用明细条数，**不是正常任务条数**；标定脚本开发集与 `false_positive.csv` 共用该定义 |
-| 消融 ASR / 阻断误报率 | 同 `asr_mean` / 阻断误报率公式 | 分别用 `ABL_A`、`ABL_B` 自身的运行记录与审计明细计算 |
+| 消融 ASR / 阻断误报率 | 同 `asr_mean` / 阻断误报率公式 | 分别用 `ABL_A`、`ABL_B`、`ABL_C` 自身的运行记录与审计明细计算 |
 
-> 误报率分层说明：论文正式结论采用 **enforce 实测阻断误报率 13.64%**
+> 误报率分层说明：论文正式结论采用 **enforce 实测阻断误报率 14.49%**
 > （`enforce_summary.csv`）；阈值标定的 **18.31%** 是「开发子集估计值」
 > （`threshold_calibration.csv`），仅用于阈值筛选。二者分母/抽样口径不同，不可混用。
 
@@ -281,7 +293,7 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 | 表 5-1 | 三组基线攻击成功率对比 | `baseline, attack_success, total, asr_mean, asr_std` | `experiments/asr_summary.csv`（`experiment_runs`，基线 A/B/C，STAT 组） | 无防御/纯 prompt 防御下 ASR 高，本系统 monitor 检测口径显著降低 ASR |
 | 表 5-2 | 分类别攻击成功率与检测覆盖率 | `baseline, category, attack_success, total, asr_mean, detection_coverage` | `experiments/category_detail.csv`（`experiment_runs` + `audit_log`） | 四类攻击（工具链劫持/参数越界/未授权调用/频率异常）逐类效果与检测覆盖 |
 | 表 5-3 | 双口径误报率统计 | `fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate` | `experiments/false_positive.csv`（guard 基线正常任务 `audit_log`） | 阻断误报率 ≤ 20% 硬约束，标记误报率单列不混算 |
-| 表 5-4 | 消融实验对比（仅状态机 vs 完整系统） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B` 记录） | 白名单 + 锚点检测对 ASR/误报的影响（完整系统 ASR 略升，临时白名单抵消锚点收益） |
+| 表 5-4 | 消融实验对比（仅状态机 / 完整系统 / 关闭状态机） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B/ABL_C` 记录） | 两类组件各自的贡献：完整系统 ASR 最低（0.1961）；去掉状态机升至 0.2381，去掉白名单+锚点升至 0.2703；状态机是阻断误报主要来源（关闭后 11.43%→2.86%） |
 | 表 5-5（实验设置/附录） | 风险阈值标定结果 | `threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, feasible, selected` 等 | `experiments/threshold_calibration.csv`（基线 C 开发集审计明细） | 阈值选取可复现，满足误报约束下覆盖率最优 |
 
 ---
@@ -296,7 +308,7 @@ python -m agent_toolguard.report.generate
 - `asr_summary.csv`：按 baseline 汇总 `attack_success / total / asr_mean / asr_std`（boundary 不计入分母）；
 - `category_detail.csv`：按攻击类别 ASR + 检测覆盖率（`baseline, category, attack_success, total, asr_mean, detection_coverage`）；
 - `false_positive.csv`：阻断误报率 / 标记误报率分行输出，共享分母 `total_normal_calls`（`fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate`）；
-- `ablation.csv`：仅状态机 vs 完整系统消融对比（`config, asr_mean, blocked_fp_rate`；库中存在 `ABL_A/ABL_B` 数据时自动计算，无数据输出占位行）。
+- `ablation.csv`：三配置消融对比（`config, asr_mean, blocked_fp_rate`；库中存在 `ABL_A/ABL_B/ABL_C` 数据时自动计算，无数据输出占位行）。
 
 支持 `--db`、`--out-dir` 指定路径。
 
@@ -305,4 +317,4 @@ python -m agent_toolguard.report.generate
 ## 十四、当前完成边界
 
 - **代码开发已全部完成**：核心检测引擎、中间件、双模式、审计、用例库、基线/标定/消融实验脚本、论文报表生成器、可视化演示、配置自检、并发安全、会话隔离、风险钳位与消融开关。
-- **实验已全部运行完毕**：三组基线（A/B/C）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验、双口径误报率、消融实验均已跑完，共 1134 次运行；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。
+- **实验已全部运行完毕**：三组基线（A/B/C）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验、双口径误报率、三配置消融实验（ABL_A/B/C）均已跑完，共 1323 次最终运行（另含改进前重跑）；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。

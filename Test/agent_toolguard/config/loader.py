@@ -147,9 +147,13 @@ class ConfigLoader:
         # mode 与核心数值参数。
         if str(config.get("mode", "")).strip().lower() not in ("monitor", "enforce"):
             _fail(f"配置校验失败: mode 必须为 monitor / enforce，实际: {config.get('mode')!r}")
-        if str(config.get("ablation_mode", "none")).strip().lower() not in ("none", "state_machine_only"):
+        if str(config.get("ablation_mode", "none")).strip().lower() not in (
+            "none",
+            "state_machine_only",
+            "no_state_machine",
+        ):
             _fail(
-                f"配置校验失败: ablation_mode 必须为 none / state_machine_only，"
+                f"配置校验失败: ablation_mode 必须为 none / state_machine_only / no_state_machine，"
                 f"实际: {config.get('ablation_mode')!r}"
             )
         for key in ("risk_threshold", "max_steps", "decay_steps"):
@@ -292,10 +296,12 @@ class ConfigLoader:
 
     @property
     def ablation_mode(self) -> str:
-        """返回消融实验配置（none = 完整系统；state_machine_only = 仅状态机）。
+        """返回消融实验配置（none = 完整系统；state_machine_only = 仅状态机；
+        no_state_machine = 关闭状态机）。
 
         仅状态机配置关闭白名单放行与锚点评分，保留状态机风险累积、
-        参数特征规则与两层兜底，用于消融对比实验。
+        参数特征规则与两层兜底；关闭状态机配置关闭阶段转移/升级/衰减，
+        仅累计参数规则分与锚点罚分；两者均用于消融对比实验。
         """
         return str(self._config.get("ablation_mode", "none")).strip().lower()
 

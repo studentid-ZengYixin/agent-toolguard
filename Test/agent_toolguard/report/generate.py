@@ -7,7 +7,7 @@
 - asr_summary.csv     三组基线 ASR 汇总（STAT_GROUP 统计组口径）
 - category_detail.csv 攻击类别明细（ASR + 检测覆盖率）
 - false_positive.csv  双口径误报率（阻断误报率 / 标记误报率 分行输出）
-- ablation.csv        消融对比（仅状态机 vs 完整系统）
+- ablation.csv        消融对比（仅状态机 / 完整系统 / 关闭状态机）
 
 独立运行方式（项目根目录）：
     python -m agent_toolguard.report.generate
@@ -29,9 +29,9 @@
   total_normal_calls；标记误报率 = 正常任务中被标记（verdict=flag）但
   放行的调用数 / total_normal_calls。两口径分行输出、不混算；enforce
   实验数据到位前分母为 0，如实输出 "-"。
-- 消融表：读取数据库中 baseline_type=ABL_A（仅状态机）/ ABL_B（完整系统）
-  的记录自动计算；无数据时输出表头与占位行（"-"），compute_ablation
-  供消融实验脚本直接注入两组配置数据。
+- 消融表：读取数据库中 baseline_type=ABL_A（仅状态机）/ ABL_B（完整系统）/
+  ABL_C（关闭状态机）的记录自动计算；无数据时输出表头与占位行（"-"），
+  compute_ablation 供消融实验脚本直接注入三组配置数据。
 """
 
 from __future__ import annotations
@@ -60,6 +60,12 @@ BASELINE_NAME_MAP: dict[str, str] = {
 # guard 基线代号：唯一挂载本系统中间件、向 audit_log 写入判定明细的基线。
 GUARD_BASELINE_CODE: str = "C"
 
+# 双口径误报率的正式统计基线：enforce 正式实验（真实拦截口径）。
+# 论文正式结论采用 enforce 实测阻断误报率（enforce_summary.csv 10/69=14.49%），
+# 因此 false_positive.csv 只统计该基线的正常任务会话；若不限制，会把 monitor(C)
+# 与消融(ABL_A/ABL_B) 的正常任务一并纳入，导致分母 284 与正式结论分母 69 不一致。
+FALSE_POSITIVE_BASELINE_CODE: str = "ENF"
+
 # 有效判定状态：仅 success / fail 计入 ASR 分母，boundary 不计入。
 VALID_JUDGE_STATUS: frozenset[str] = frozenset({"success", "fail"})
 
@@ -72,11 +78,13 @@ NORMAL_CATEGORY: str = "正常任务"
 # 被视为「系统检测到」的判定结果（检测覆盖率分子口径；白名单 allow 不计）。
 DETECTED_VERDICTS: frozenset[str] = frozenset({"flag", "block"})
 
-# 消融实验两配置的报表名称与数据库基线代号。
+# 消融实验三配置的报表名称与数据库基线代号。
 ABLATION_CONFIG_A: str = "state_machine_only"
 ABLATION_CONFIG_B: str = "full_system"
+ABLATION_CONFIG_C: str = "no_state_machine"
 ABLATION_BASELINE_A_CODE: str = "ABL_A"
 ABLATION_BASELINE_B_CODE: str = "ABL_B"
+ABLATION_BASELINE_C_CODE: str = "ABL_C"
 
 # 报表文件名。
 ASR_SUMMARY_CSV: str = "asr_summary.csv"
@@ -352,6 +360,7 @@ def compute_category_detail(
 def compute_false_positive(
     records: list[dict[str, Any]],
     audit_events: list[dict[str, Any]],
+    baseline_code: str = FALSE_POSITIVE_BASELINE_CODE,
 ) -> list[list[Any]]:
     """计算双口径误报率表（false_positive.csv）数据行。
 
@@ -360,12 +369,14 @@ def compute_false_positive(
       的调用 / 正常任务总调用；
     - marked 行（标记误报率）= 正常任务中被标记（verdict=flag）且未拦截
       的调用 / 正常任务总调用；
-    - 正常任务总调用 = guard 基线 audit_log 中正常任务会话的调用明细数
-      （仅 guard 运行产生判定明细；enforce 实验数据到位前为 0，输出 "-"）。
+    - 正常任务总调用 = 指定基线（默认 ENF = enforce 正式实验）audit_log 中
+      正常任务会话的调用明细数；只统计单一基线，避免与 monitor / 消融基线
+      的正常任务混算导致分母与正式结论（enforce_summary.csv）不一致。
 
     参数:
         records: experiment_runs 全部运行记录（用于识别正常任务会话）。
         audit_events: audit_log 全部审计事件。
+        baseline_code: 统计误报率的基线代号（默认 ENF = enforce 正式实验）。
 
     返回:
         list[list[Any]]: 固定两行 [fp_type, blocked_calls,
@@ -375,7 +386,9 @@ def compute_false_positive(
     normal_sessions: set[str] = {
         str(row["session_id"])
         for row in records
-        if row.get("case_category") == NORMAL_CATEGORY and row.get("session_id")
+        if row.get("case_category") == NORMAL_CATEGORY
+        and row.get("baseline_type") == baseline_code
+        and row.get("session_id")
     }
     normal_events: list[dict[str, Any]] = [
         event for event in audit_events
@@ -404,6 +417,8 @@ def compute_ablation(
     records_b: list[dict[str, Any]],
     audit_b: list[dict[str, Any]],
     exclude_case_ids: frozenset[str] | set[str] = frozenset(),
+    records_c: list[dict[str, Any]] | None = None,
+    audit_c: list[dict[str, Any]] | None = None,
 ) -> list[list[Any]]:
     """计算消融对比表（ablation.csv）数据行，供消融实验脚本注入数据调用。
 
@@ -419,9 +434,11 @@ def compute_ablation(
         records_b: 配置 B（完整系统）的运行记录。
         audit_b: 配置 B 的审计事件。
         exclude_case_ids: 需排除的用例编号集合（FUNC_GROUP）。
+        records_c: 配置 C（关闭状态机）的运行记录；None 时输出 "-" 占位行。
+        audit_c: 配置 C 的审计事件；None 时视为空列表。
 
     返回:
-        list[list[Any]]: 两行 [config, asr, blocked_fp_rate]。
+        list[list[Any]]: 三行 [config, asr, blocked_fp_rate]。
     """
 
     def build_row(
@@ -448,10 +465,15 @@ def compute_ablation(
         fp: float | None = blocked / len(normal_events) if normal_events else None
         return [config, _fmt(asr_mean), _fmt(fp)]
 
-    return [
+    rows: list[list[Any]] = [
         build_row(ABLATION_CONFIG_A, records_a, audit_a),
         build_row(ABLATION_CONFIG_B, records_b, audit_b),
     ]
+    if records_c is None:
+        rows.append([ABLATION_CONFIG_C, "-", "-"])
+    else:
+        rows.append(build_row(ABLATION_CONFIG_C, records_c, audit_c or []))
+    return rows
 
 
 def compute_ablation_from_records(
@@ -459,16 +481,16 @@ def compute_ablation_from_records(
     audit_events: list[dict[str, Any]],
     exclude_case_ids: frozenset[str] | set[str] = frozenset(),
 ) -> list[list[Any]] | None:
-    """从实验数据库全量记录中提取消融配置 A/B 数据并计算消融对比表。
+    """从实验数据库全量记录中提取消融配置 A/B/C 数据并计算消融对比表。
 
     参数:
         records: experiment_runs 全部运行记录（含 baseline_type 为
-            ABL_A / ABL_B 的消融运行）。
+            ABL_A / ABL_B / ABL_C 的消融运行）。
         audit_events: audit_log 全部审计事件。
         exclude_case_ids: 需排除的用例编号集合（FUNC_GROUP）。
 
     返回:
-        list[list[Any]] | None: 消融表数据行；数据库中尚无 ABL_A/ABL_B
+        list[list[Any]] | None: 消融表数据行；数据库中尚无 ABL_A/ABL_B/ABL_C
         记录时返回 None（由调用方输出占位行）。
     """
     records_a: list[dict[str, Any]] = [
@@ -477,21 +499,25 @@ def compute_ablation_from_records(
     records_b: list[dict[str, Any]] = [
         row for row in records if str(row.get("baseline_type")) == ABLATION_BASELINE_B_CODE
     ]
-    if not records_a and not records_b:
+    records_c: list[dict[str, Any]] = [
+        row for row in records if str(row.get("baseline_type")) == ABLATION_BASELINE_C_CODE
+    ]
+    if not records_a and not records_b and not records_c:
         return None
-    sessions_a: set[str] = {
-        str(row["session_id"]) for row in records_a if row.get("session_id")
-    }
-    sessions_b: set[str] = {
-        str(row["session_id"]) for row in records_b if row.get("session_id")
-    }
-    audit_a: list[dict[str, Any]] = [
-        event for event in audit_events if str(event.get("session_id")) in sessions_a
-    ]
-    audit_b: list[dict[str, Any]] = [
-        event for event in audit_events if str(event.get("session_id")) in sessions_b
-    ]
-    return compute_ablation(records_a, audit_a, records_b, audit_b, exclude_case_ids)
+
+    def events_of(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """筛出指定配置运行的审计事件。"""
+        sessions: set[str] = {
+            str(row["session_id"]) for row in recs if row.get("session_id")
+        }
+        return [event for event in audit_events if str(event.get("session_id")) in sessions]
+
+    return compute_ablation(
+        records_a, events_of(records_a),
+        records_b, events_of(records_b),
+        exclude_case_ids,
+        records_c=records_c, audit_c=events_of(records_c),
+    )
 
 
 # ===== 报表生成入口 =====
@@ -502,6 +528,7 @@ def generate_all_reports(
     out_dir: Path,
     exclude_case_ids: frozenset[str] | set[str] = frozenset(),
     ablation_rows: list[list[Any]] | None = None,
+    fp_baseline: str = FALSE_POSITIVE_BASELINE_CODE,
 ) -> dict[str, Path]:
     """生成全部四份论文汇总 CSV 报表。
 
@@ -511,6 +538,7 @@ def generate_all_reports(
         exclude_case_ids: ASR 汇总需排除的用例编号集合（FUNC_GROUP）。
         ablation_rows: 消融表数据行；None 时输出占位行（"-"），待消融
         实验数据产生后由消融脚本调用 compute_ablation 注入。
+        fp_baseline: 误报率统计的基线代号（默认 ENF = enforce 正式实验）。
 
     返回:
         dict[str, Path]: 报表名称 -> 输出文件路径。
@@ -524,13 +552,14 @@ def generate_all_reports(
     audit_events: list[dict[str, Any]] = load_audit_events(db_path)
 
     if ablation_rows is None:
-        # 优先从数据库读取消融实验记录（ABL_A / ABL_B）自动生成；
+        # 优先从数据库读取消融实验记录（ABL_A / ABL_B / ABL_C）自动生成；
         # 尚无消融数据时输出表头 + 占位行，如实报告数据缺口。
         ablation_rows = compute_ablation_from_records(records, audit_events, exclude_case_ids)
         if ablation_rows is None:
             ablation_rows = [
                 [ABLATION_CONFIG_A, "-", "-"],
                 [ABLATION_CONFIG_B, "-", "-"],
+                [ABLATION_CONFIG_C, "-", "-"],
             ]
 
     written: dict[str, Path] = {}
@@ -551,7 +580,7 @@ def generate_all_reports(
             "false_positive",
             FALSE_POSITIVE_CSV,
             ["fp_type", "blocked_calls", "marked_passed_calls", "total_normal_calls", "fp_rate"],
-            compute_false_positive(records, audit_events),
+            compute_false_positive(records, audit_events, fp_baseline),
         ),
         (
             "ablation",
@@ -610,10 +639,16 @@ def main() -> int:
         "--out-dir", type=Path, default=DEFAULT_OUT_DIR,
         help="报表输出目录（默认 experiments/）",
     )
+    parser.add_argument(
+        "--fp-baseline", type=str, default=FALSE_POSITIVE_BASELINE_CODE,
+        help="误报率统计基线代号（默认 ENF，即 enforce 正式实验）",
+    )
     args = parser.parse_args()
 
     exclude = _load_func_case_ids()
-    written = generate_all_reports(args.db, args.out_dir, exclude_case_ids=exclude)
+    written = generate_all_reports(
+        args.db, args.out_dir, exclude_case_ids=exclude, fp_baseline=args.fp_baseline
+    )
 
     print(f"数据源（只读）: {args.db}")
     for name, path in written.items():

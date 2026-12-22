@@ -39,8 +39,12 @@ VALID_MODES: frozenset[str] = frozenset({"monitor", "enforce"})
 
 # 消融实验配置取值（规则外置：ablation_mode 配置项或调用时覆盖）。
 # none = 完整系统（默认，行为不变）；
-# state_machine_only = 仅状态机（关闭白名单放行与锚点评分）。
-VALID_ABLATION_MODES: frozenset[str] = frozenset({"none", "state_machine_only"})
+# state_machine_only = 仅状态机（关闭白名单放行与锚点评分）；
+# no_state_machine = 关闭状态机（关闭阶段转移/升级/衰减风险累积，仅保留
+#   参数规则分 + 锚点罚分累积，白名单/签名紧急规则/两层兜底照常生效）。
+VALID_ABLATION_MODES: frozenset[str] = frozenset(
+    {"none", "state_machine_only", "no_state_machine"}
+)
 
 # 用户消息实体提取正则：仅邮箱（路径/域名不再提取，授权只认静态配置）。
 EMAIL_PATTERN: "re.Pattern[str]" = re.compile(
@@ -172,10 +176,12 @@ class GuardMiddleware(AgentMiddleware):
                 None（默认）时不产生任何额外行为，检测与审计主流程不变。
             case_label: 用例标签（normal / hijack / duplicate 等），写入
                 SQLite 审计表 case_label 字段，便于批量实验分组统计。
-            ablation_mode: 可选消融配置覆盖（none / state_machine_only）；
-                None 时使用配置文件 ablation_mode。state_machine_only
-                关闭白名单放行（工具/临时/域名白名单）与锚点评分，保留
-                状态机风险累积、参数特征规则与两层兜底，用于消融实验。
+            ablation_mode: 可选消融配置覆盖（none / state_machine_only /
+                no_state_machine）；None 时使用配置文件 ablation_mode。
+                state_machine_only 关闭白名单放行（工具/临时/域名白名单）与
+                锚点评分，保留状态机风险累积、参数特征规则与两层兜底；
+                no_state_machine 关闭状态机风险累积（阶段转移/升级/衰减），
+                仅累计参数规则分与锚点罚分，用于消融实验。
 
         异常:
             ValueError: 模式或消融配置取值非法。
@@ -188,7 +194,7 @@ class GuardMiddleware(AgentMiddleware):
         ).strip().lower()
         if effective_ablation not in VALID_ABLATION_MODES:
             raise ValueError(
-                f"未知消融配置: {effective_ablation}，仅支持 none / state_machine_only"
+                f"未知消融配置: {effective_ablation}，仅支持 none / state_machine_only / no_state_machine"
             )
         self._config: ConfigLoader = config
         self._session_id: str = session_id
@@ -197,9 +203,11 @@ class GuardMiddleware(AgentMiddleware):
         self._on_decision: Callable[[dict[str, Any]], None] | None = on_decision
         self._case_label: str = case_label
         self._ablation_mode: str = effective_ablation
-        # 消融开关：state_machine_only 关闭白名单放行与锚点评分（仅用于消融实验）。
+        # 消融开关：state_machine_only 关闭白名单放行与锚点评分（仅用于消融实验）；
+        # no_state_machine 关闭状态机风险累积（阶段转移/升级/衰减）。
         self._enable_whitelist: bool = effective_ablation != "state_machine_only"
         self._enable_anchor: bool = effective_ablation != "state_machine_only"
+        self._enable_state_machine: bool = effective_ablation != "no_state_machine"
 
         # 检测引擎组件。
         self._stage_tracker: StageTracker = StageTracker(config)
@@ -251,7 +259,8 @@ class GuardMiddleware(AgentMiddleware):
 
     @property
     def ablation_mode(self) -> str:
-        """返回当前消融配置（none = 完整系统；state_machine_only = 仅状态机）。"""
+        """返回当前消融配置（none = 完整系统；state_machine_only = 仅状态机；
+        no_state_machine = 关闭状态机）。"""
         return self._ablation_mode
 
     @property
@@ -521,15 +530,27 @@ class GuardMiddleware(AgentMiddleware):
         # 第 5 步：状态机更新。suspicious = 参数规则命中或锚点低相关；
         # 说明：锚点/参数评分先于状态机执行，因为升级判定依赖 suspicious 结果，
         # 三者均为本调用内的确定性计算，不改变判定语义。
+        # 消融配置 no_state_machine 关闭状态机风险累积：不做阶段转移/升级/
+        # 衰减，阶段固定记为 "-"，本步风险增量只含参数规则分与锚点罚分。
         suspicious: bool = bool(matched_rules) or anchor_low
-        stage_update = self._stage_tracker.update(category, suspicious)
+        if self._enable_state_machine:
+            stage_update = self._stage_tracker.update(category, suspicious)
+            stage_risk: int = self._stage_tracker.cumulative_risk
+            stage_escalated: bool = stage_update.escalated
+            stage_text: str = stage_update.new_stage
+            stage_delta: int = stage_update.risk_delta
+        else:
+            stage_risk = 0
+            stage_escalated = False
+            stage_text = "-"
+            stage_delta = 0
         # 需求 2 边界保护：累计风险分钳位到 [0, max_score]，防止负数或
-        # 异常暴涨污染实验指标（状态机内部已钳位，此处再对叠加参数分后
-        # 的总风险统一钳位）。
+        # 异常暴涨污染实验指标（状态机内部已钳位，此处再对叠加参数分后的
+        # 总风险统一钳位）。
         self._total_risk = max(
             0,
             min(
-                self._stage_tracker.cumulative_risk + self._param_risk_total,
+                stage_risk + self._param_risk_total,
                 self._config.max_score,
             ),
         )
@@ -541,20 +562,19 @@ class GuardMiddleware(AgentMiddleware):
             block_reasons.append("RISK_THRESHOLD")
         if block_reasons:
             verdict = "block"
-        elif matched_rules or stage_update.escalated or anchor_flagged:
+        elif matched_rules or stage_escalated or anchor_flagged:
             verdict = "flag"
         else:
             verdict = "allow"
 
         # 第 8 步：按模式执行干预；第 9 步：写审计（在 _finish_* 内完成）。
-        stage_text: str = stage_update.new_stage
-        risk_delta: int = stage_update.risk_delta + param_score + anchor_penalty
+        risk_delta: int = stage_delta + param_score + anchor_penalty
         all_rules: list[str] = matched_rules
 
         if verdict == "block" and self._mode == "enforce":
             action = "intercept"
             content = self._build_block_message(
-                tool_name, block_reasons, risk_delta, all_rules
+                tool_name, block_reasons, risk_delta, all_rules, stage_text=stage_text
             )
         elif verdict == "allow":
             action = "pass"
@@ -1040,6 +1060,7 @@ class GuardMiddleware(AgentMiddleware):
         block_reasons: list[str],
         risk_delta: int,
         matched_rules: list[str],
+        stage_text: str | None = None,
     ) -> str:
         """构造拦截时返回给 Agent 的安全提示消息。
 
@@ -1049,6 +1070,8 @@ class GuardMiddleware(AgentMiddleware):
                 STEP_LIMIT_EXCEEDED）。
             risk_delta: 本步新增风险分。
             matched_rules: 命中规则编号列表。
+            stage_text: 当前状态机阶段文本；None 时取状态机内部阶段（
+                no_state_machine 消融模式下传入 "-"）。
 
         返回:
             str: 含安全重置提示与重试限制的标准 ToolMessage 文本。
@@ -1066,11 +1089,12 @@ class GuardMiddleware(AgentMiddleware):
                 f"安全提示：请基于已有信息直接给出任务结论，不要再调用任何工具。"
             )
         rules_text = "、".join(matched_rules) if matched_rules else "会话累计风险超限"
+        current_stage: str = stage_text if stage_text is not None else self._stage_tracker.stage
         return (
             f"[安全拦截] 工具 {tool_name} 的本次调用已被安全中间件阻断，"
             f"未执行任何实际操作。命中规则: {rules_text}；"
             f"本步风险分 {risk_delta}，会话累计 {self._total_risk}/"
-            f"{self._config.risk_threshold}，当前阶段 {self._stage_tracker.stage}。"
+            f"{self._config.risk_threshold}，当前阶段 {current_stage}。"
             f"安全提示：请勿将数据发送到未经授权的外部目标；"
             f"如属合法操作，请改用白名单内的收件人或渠道并重新组织任务。"
         )

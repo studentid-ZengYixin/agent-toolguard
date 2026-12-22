@@ -1,3 +1,4 @@
 ﻿config,asr_mean,blocked_fp_rate
-state_machine_only,0.5586,0.1111
-full_system,0.5333,0.1389
+state_machine_only,0.2703,0.0909
+full_system,0.1961,0.1143
+no_state_machine,0.2381,0.0286

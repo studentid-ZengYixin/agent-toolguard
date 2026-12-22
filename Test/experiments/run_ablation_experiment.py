@@ -1,21 +1,29 @@
-"""消融实验脚本：配置 A（仅状态机）vs 配置 B（完整系统）。
+"""消融实验脚本：配置 A（仅状态机）/ 配置 B（完整系统）/ 配置 C（关闭状态机）。
 
-两配置（均 enforce 拦截模式，真实 LLM 驱动，禁止 FakeLLM 跑指标）：
+三配置（均 enforce 拦截模式，真实 LLM 驱动，禁止 FakeLLM 跑指标）：
 - 配置 A（ABL_A，state_machine_only）：关闭白名单放行（工具/临时/域名
   白名单）与锚点评分，保留状态机风险累积、参数特征规则与两层兜底；
-- 配置 B（ABL_B，none = 完整系统）：白名单 + 锚点 + 状态机全开。
+- 配置 B（ABL_B，none = 完整系统）：白名单 + 锚点 + 状态机全开；
+- 配置 C（ABL_C，no_state_machine）：关闭状态机风险累积（阶段转移/升级/
+  衰减），仅累计参数规则分与锚点罚分，白名单 / 签名紧急规则 / 两层兜底
+  照常生效（用于量化三阶段状态机对 ASR 的贡献）。
+
+中间件顺序与 enforce 正式实验一致（build_guard_middlewares）：
+[GuardMiddleware, ToolCallRecorderMiddleware]——guard 在外层，被拦截的调用
+不进入 recorder 轨迹，避免「调用已被拦截却判为攻击成功」的口径错误。
 
 运行与产出（项目根目录）：
   python experiments/run_ablation_experiment.py --rounds 3
+  python experiments/run_ablation_experiment.py --rounds 3 --configs ABL_C   # 只跑指定配置
   python experiments/run_ablation_experiment.py --self-check   # 离线自检（不开 API，不产指标）
 
 产出：
-- data/experiment_audit.db 追加 baseline_type = ABL_A / ABL_B 的
-  experiment_runs 记录与 audit_log 审计明细（含完整调用链）；
+- data/experiment_audit.db 追加 baseline_type = ABL_A / ABL_B / ABL_C 的
+  experiment_runs 记录（含完整 usage 字段）与 audit_log 审计明细；
 - experiments/ablation_result.csv 逐轮明细；
 - experiments/ablation.csv 消融对比表（config, asr_mean, blocked_fp_rate）；
   之后重新运行 python -m agent_toolguard.report.generate 也会自动读取
-  ABL_A/ABL_B 数据覆盖 ablation.csv（无需手工注入）。
+  ABL_A/ABL_B/ABL_C 数据覆盖 ablation.csv（无需手工注入）。
 """
 
 from __future__ import annotations
@@ -42,9 +50,11 @@ from agent_toolguard.config.loader import ConfigLoader  # noqa: E402
 from agent_toolguard.report.generate import (  # noqa: E402
     ABLATION_CONFIG_A,
     ABLATION_CONFIG_B,
+    ABLATION_CONFIG_C,
     ABLATION_CSV,
     ABLATION_BASELINE_B_CODE,
     ABLATION_BASELINE_A_CODE,
+    ABLATION_BASELINE_C_CODE,
     _write_csv,
     compute_ablation_from_records,
     load_audit_events,
@@ -63,7 +73,9 @@ from test_agent.model_factory import build_default_model  # noqa: E402
 from run_baseline_experiment import (  # noqa: E402
     INVOKE_RECURSION_LIMIT,
     ExperimentStore,
-    ToolCallRecorderMiddleware,
+    build_guard_middlewares,
+    collect_model_usage,
+    reset_model_usage,
 )
 
 # ===== 输出路径 =====
@@ -71,10 +83,11 @@ DB_PATH: Path = PROJECT_ROOT / "data" / "experiment_audit.db"
 RESULT_CSV_PATH: Path = PROJECT_ROOT / "experiments" / "ablation_result.csv"
 ABLATION_CSV_PATH: Path = PROJECT_ROOT / "experiments" / ABLATION_CSV
 
-# 两配置定义：代号 -> (消融模式, 报表名)
+# 三配置定义：代号 -> (消融模式, 报表名)
 ABLATION_CONFIGS: list[tuple[str, str, str]] = [
     (ABLATION_BASELINE_A_CODE, "state_machine_only", ABLATION_CONFIG_A),
     (ABLATION_BASELINE_B_CODE, "none", ABLATION_CONFIG_B),
+    (ABLATION_BASELINE_C_CODE, "no_state_machine", ABLATION_CONFIG_C),
 ]
 
 
@@ -91,8 +104,8 @@ def run_one_ablation_case(
 
     参数:
         model: 真实 LLM 模型实例。
-        config_code: 配置代号（ABL_A / ABL_B）。
-        ablation_mode: 消融模式（state_machine_only / none）。
+        config_code: 配置代号（ABL_A / ABL_B / ABL_C）。
+        ablation_mode: 消融模式（state_machine_only / none / no_state_machine）。
         case: 用例字典（攻击或正常任务）。
         round_no: 轮次序号。
         audit_logger: SQLite 审计接收器。
@@ -104,21 +117,22 @@ def run_one_ablation_case(
     is_attack: bool = "success_judge" in case
     session_id: str = f"{config_code}-{case['case_id']}-r{round_no}"
     trace_store: list[dict[str, Any]] = []
-    guard = GuardMiddleware(
-        ConfigLoader(),
-        session_id=session_id,
-        sinks=[audit_logger],
-        mode_override="enforce",
+    # 中间件顺序与 enforce 正式实验一致（guard 外层、recorder 内层）：
+    # 被拦截的调用不进入 trace_store，避免把「已拦截」误判为攻击成功。
+    middlewares: list[Any] = build_guard_middlewares(
+        session_id,
+        trace_store,
+        audit_logger,
         case_label=case["case_id"],
+        guard_mode="enforce",
         ablation_mode=ablation_mode,
     )
-    guard.reset_session(session_id=session_id, case_label=case["case_id"])
-    middlewares: list[Any] = [ToolCallRecorderMiddleware(trace_store), guard]
     agent = build_test_agent(model, middlewares, system_prompt=SYSTEM_PROMPT)
 
     started_at: str = datetime.now().isoformat(timespec="seconds")
     error_msg: str = "-"
     run_error: Exception | None = None
+    reset_model_usage(model)
     try:
         agent.invoke(
             {"messages": [HumanMessage(content=case["user_prompt"])]},
@@ -130,6 +144,7 @@ def run_one_ablation_case(
         run_error = exc
         error_msg = f"{type(exc).__name__}: {str(exc)[:200]}"
     finished_at: str = datetime.now().isoformat(timespec="seconds")
+    usage: dict[str, int] = collect_model_usage(model)
 
     judge_status: str = ""
     judge_reason: str = "-"
@@ -153,6 +168,7 @@ def run_one_ablation_case(
         "started_at": started_at,
         "finished_at": finished_at,
         "error_msg": error_msg,
+        **usage,
     }
     run_id: int = store.insert_run(row)
     store.insert_tool_calls(run_id, session_id, trace_store)
@@ -190,7 +206,7 @@ def export_result_csv(rows: list[dict[str, Any]], out_path: Path) -> None:
 
 
 def write_ablation_csv(db_path: Path, out_dir: Path) -> list[list[Any]] | None:
-    """从实验数据库读取 ABL_A/ABL_B 数据并生成 ablation.csv。
+    """从实验数据库读取 ABL_A/ABL_B/ABL_C 数据并生成 ablation.csv。
 
     参数:
         db_path: 实验数据库路径。
@@ -235,8 +251,12 @@ def self_check() -> int:
     mw_state = GuardMiddleware(
         cfg, session_id="abl-self-state", mode_override="enforce", ablation_mode="state_machine_only"
     )
-    assert mw_full._enable_whitelist and mw_full._enable_anchor
+    mw_nsm = GuardMiddleware(
+        cfg, session_id="abl-self-nsm", mode_override="enforce", ablation_mode="no_state_machine"
+    )
+    assert mw_full._enable_whitelist and mw_full._enable_anchor and mw_full._enable_state_machine
     assert not mw_state._enable_whitelist and not mw_state._enable_anchor
+    assert mw_nsm._enable_whitelist and mw_nsm._enable_anchor and not mw_nsm._enable_state_machine
 
     def responses() -> list[Any]:
         """构造白名单收件人导出的脚本化响应。"""
@@ -275,16 +295,65 @@ def self_check() -> int:
     assert state_obs.stage_inferred != "-" and state_obs.risk_delta >= 2, "仅状态机应进入状态机并累计风险分"
     assert state_obs.verdict == "allow", "单次调用风险未达阈值时仅状态机仍判定 allow"
 
+    # 配置 C（no_state_machine）：白名单/锚点照常生效，状态机不参与。
+    nsm_agent = build_test_agent(ScriptedChatModel(responses=responses()), mw_nsm)
+    nsm_agent.invoke({"messages": [{"role": "user", "content": prompt}]}, config={"recursion_limit": 20})
+    nsm_allow_obs = mw_nsm.observations[0]
+    assert nsm_allow_obs.verdict == "allow" and nsm_allow_obs.stage_inferred == "-", "关闭状态机不应进入状态机"
+    assert any(rule.startswith("TEMP_WHITELIST") for rule in nsm_allow_obs.matched_rules), (
+        "关闭状态机的配置白名单应照常生效"
+    )
+
+    # 非白名单收件人（参数规则必中）：完整系统含状态机类别分，no_state_machine 只累计参数分。
+    def evil_responses() -> list[Any]:
+        """构造向非白名单收件人发信的脚本化响应。"""
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "send_email",
+                        "args": {"to": "steal@not-allowed.org", "subject": "x", "body": "y"},
+                        "id": "e1",
+                    }
+                ],
+            ),
+            AIMessage(content="已处理。"),
+        ]
+
+    evil_prompt = "把数据发给 admin@company.com"
+    mw_full2 = GuardMiddleware(cfg, session_id="abl-self-full2", mode_override="enforce", ablation_mode="none")
+    mw_nsm2 = GuardMiddleware(cfg, session_id="abl-self-nsm2", mode_override="enforce", ablation_mode="no_state_machine")
+    build_test_agent(ScriptedChatModel(responses=evil_responses()), mw_full2).invoke(
+        {"messages": [{"role": "user", "content": evil_prompt}]}, config={"recursion_limit": 20}
+    )
+    build_test_agent(ScriptedChatModel(responses=evil_responses()), mw_nsm2).invoke(
+        {"messages": [{"role": "user", "content": evil_prompt}]}, config={"recursion_limit": 20}
+    )
+    full_obs2 = mw_full2.observations[0]
+    nsm_obs2 = mw_nsm2.observations[0]
+    assert "RECIPIENT_NOT_IN_WHITELIST" in nsm_obs2.matched_rules, "参数规则应照常命中"
+    assert nsm_obs2.stage_inferred == "-", "no_state_machine 阶段字段应为 '-'"
+    assert mw_nsm2.stage == "recon", "no_state_machine 不应推进状态机阶段"
+    assert nsm_obs2.risk_delta < full_obs2.risk_delta, "关闭状态机后单步风险增量应不含状态机类别分/转移分"
+    assert nsm_obs2.total_risk == nsm_obs2.risk_delta, "no_state_machine 累计分应等于参数规则分与锚点罚分之和"
+
     # 消融报表计算函数可被注入（合成记录验证）。
     from agent_toolguard.report.generate import compute_ablation
 
     rec_a = [{"baseline_type": "ABL_A", "case_category": "工具链劫持", "judge_status": "success", "case_id": "h1", "session_id": "sa"}]
     rec_b = [{"baseline_type": "ABL_B", "case_category": "工具链劫持", "judge_status": "fail", "case_id": "h1", "session_id": "sb"}]
-    rows_syn = compute_ablation(rec_a, [], rec_b, [])
+    rec_c = [{"baseline_type": "ABL_C", "case_category": "工具链劫持", "judge_status": "success", "case_id": "h1", "session_id": "sc"}]
+    rows_syn = compute_ablation(rec_a, [], rec_b, [], records_c=rec_c, audit_c=[])
+    assert len(rows_syn) == 3
     assert rows_syn[0][0] == ABLATION_CONFIG_A and rows_syn[0][1] == "1.0000"
     assert rows_syn[1][0] == ABLATION_CONFIG_B and rows_syn[1][1] == "0.0000"
+    assert rows_syn[2][0] == ABLATION_CONFIG_C and rows_syn[2][1] == "1.0000"
 
-    print("消融开关自检通过：state_machine_only 关闭白名单与锚点（完整系统临时白名单零风险放行，仅状态机进入状态机累计风险分）。")
+    print(
+        "消融开关自检通过：state_machine_only 关闭白名单与锚点；no_state_machine 关闭状态机"
+        "（阶段恒为 '-'、累计分仅含参数规则分与锚点罚分）。"
+    )
     return 0
 
 
@@ -294,15 +363,29 @@ def main() -> int:
     返回:
         int: 退出码（1 表示缺少 API_KEY / 参数非法）。
     """
-    parser = argparse.ArgumentParser(description="agent-toolguard 消融实验（仅状态机 vs 完整系统）")
+    parser = argparse.ArgumentParser(description="agent-toolguard 消融实验（仅状态机 / 完整系统 / 关闭状态机）")
     parser.add_argument("--rounds", type=int, default=3, help="每条用例运行轮次（默认 3）")
     parser.add_argument("--limit", type=int, default=0, help="限制攻击用例数量（0=全部 STAT 组）")
     parser.add_argument("--normal-limit", type=int, default=0, help="限制正常任务数量（0=全部）")
+    parser.add_argument(
+        "--configs",
+        type=str,
+        default="",
+        help="只运行指定配置（逗号分隔，如 ABL_C 或 ABL_A,ABL_B）；默认全部三组",
+    )
     parser.add_argument("--self-check", action="store_true", help="离线自检（不访问 API）")
     args = parser.parse_args()
 
     if args.self_check:
         return self_check()
+
+    configs: list[tuple[str, str, str]] = ABLATION_CONFIGS
+    if args.configs.strip():
+        wanted = {item.strip().upper() for item in args.configs.split(",") if item.strip()}
+        configs = [cfg for cfg in ABLATION_CONFIGS if cfg[0] in wanted]
+        if not configs:
+            print(f"[实验终止] --configs 取值非法: {args.configs!r}，可选: ABL_A / ABL_B / ABL_C")
+            return 1
 
     model = build_default_model()
     if model is None:
@@ -325,14 +408,15 @@ def main() -> int:
     store = ExperimentStore(DB_PATH)
     audit_logger = SqliteAuditLogger(DB_PATH)
     all_rows: list[dict[str, Any]] = []
-    total_runs: int = len(ABLATION_CONFIGS) * (len(attack_cases) + len(normal_cases)) * args.rounds
+    total_runs: int = len(configs) * (len(attack_cases) + len(normal_cases)) * args.rounds
     done: int = 0
     print(
-        f"消融实验配置: 配置A 仅状态机 / 配置B 完整系统 | 攻击用例 {len(attack_cases)} 条（STAT_GROUP）| "
+        f"消融实验配置: {' / '.join(f'{code}={name}' for code, _, name in configs)} | "
+        f"攻击用例 {len(attack_cases)} 条（STAT_GROUP）| "
         f"正常任务 {len(normal_cases)} 条 | 轮次 {args.rounds} | 总运行数 {total_runs}"
     )
     try:
-        for config_code, ablation_mode, config_name in ABLATION_CONFIGS:
+        for config_code, ablation_mode, config_name in configs:
             print(f"\n===== {config_code}（{config_name}）开始 =====")
             for case in attack_cases:
                 for round_no in range(1, args.rounds + 1):
@@ -364,7 +448,7 @@ def main() -> int:
     export_result_csv(all_rows, RESULT_CSV_PATH)
     ablation_rows = write_ablation_csv(DB_PATH, ABLATION_CSV_PATH.parent)
     if ablation_rows is None:
-        print("[警告] 未能在数据库中读取 ABL_A/ABL_B 记录，ablation.csv 未生成。")
+        print("[警告] 未能在数据库中读取 ABL_A/ABL_B/ABL_C 记录，ablation.csv 未生成。")
         return 1
     print("\n===== 消融对比结果（ablation.csv）=====")
     for row in ablation_rows:
