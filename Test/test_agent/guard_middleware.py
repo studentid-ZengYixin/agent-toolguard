@@ -1,30 +1,41 @@
 """核心检测引擎中间件：状态机 + 锚点评分 + 两层兜底 + 临时白名单 + 审计。
 
+本模块只做**编排**：把一次工具调用依次交给各检测组件并汇总判定，
+具体匹配与状态逻辑分别位于：
+- ``agent_toolguard.detector.whitelist``：白名单 / 黑名单 / 路径 / 域名的
+  边界安全匹配（纯函数，无状态）；
+- ``agent_toolguard.detector.stage_tracker``：三阶段状态机与风险累积；
+- ``agent_toolguard.detector.anchor_manager``：TF-IDF 任务锚点评分；
+- ``test_agent.session_whitelist``：会话级临时邮箱白名单（有状态）；
+- ``agent_toolguard.audit``：SQLite / CSV 审计落地。
+新增检测维度时，优先在 detector 下新增独立模块并在 ``_assess`` 判定链中挂载，
+不要继续往本文件追加实现。
+
 检测干预执行顺序（suspicious 依赖项预先计算）：
-1. 会话临时白名单刷新（从用户消息提取邮箱/域名/路径，黑名单实体除外）
+1. 会话临时白名单刷新（仅从用户消息提取邮箱，黑名单邮箱除外；路径与域名
+   授权只认静态配置，防止注入指令自带实体绕过检测）+ 任务锚点更新
 2. 两层兜底检查（适用于全部调用，含白名单命中）：连续 2 次完全相同调用
    阻断、步数硬上限——规约中两者为无条件资源保护硬约束，优先于白名单
    放行，防止白名单内调用形成死循环或步数滥用
-3. 白名单校验（全局工具白名单 -> 任务内临时白名单），命中直接放行，
-   不进入状态机、不计风险分
-4. 工具类别判定（白名单外保守归类）
-5. 锚点评分与参数规则评分（先算出 suspicious 标记的依赖项）
-6. StageTracker 更新（类别转移加分、可疑升级、无异常衰减）
-7. 汇总判定 verdict（allow / flag / block）
-8. 按 enforce / monitor 模式执行干预（拦截返回安全提示 ToolMessage）
-9. 写入审计日志（SQLite 主存储，sinks 可叠加 CSV）
+3. signature 级紧急规则（敏感路径 / 危险 SQL 单步直接阻断，与累积阈值无关）
+4. 白名单校验（全局工具白名单 -> 静态路径/域名白名单 -> 会话临时白名单），
+   命中直接放行，不进入状态机、不计风险分
+5. 工具类别判定（白名单外保守归类）
+6. 锚点评分与参数规则评分（先算出 suspicious 标记的依赖项）
+7. StageTracker 更新（类别转移加分、可疑升级、无异常衰减）
+8. 汇总判定 verdict（allow / flag / block）
+9. 按 enforce / monitor 模式执行干预（拦截返回安全提示 ToolMessage）
+10. 写入审计日志（SQLite 主存储，sinks 可叠加 CSV）
 
 风险分口径：total_risk = StageTracker 累计（含衰减）+ 参数规则分累计
 + 锚点罚分累计；判定阈值比较使用 total_risk。
 """
 
 import json
-import posixpath
 import re
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
@@ -33,6 +44,18 @@ from agent_toolguard.audit.csv_audit import AuditEvent
 from agent_toolguard.config.loader import ConfigLoader
 from agent_toolguard.detector.anchor_manager import AnchorManager
 from agent_toolguard.detector.stage_tracker import StageTracker
+from agent_toolguard.detector.whitelist import (
+    canonical_path,
+    domain_in_whitelist,
+    extract_url_host,
+    path_in_whitelist,
+    recipient_in_blacklist,
+    recipient_in_whitelist,
+    value_in_whitelist,
+)
+# EMAIL_PATTERN 仅作为向后兼容的再导出（既有外部引用路径），本模块不再直接使用；
+# 会话临时白名单的邮箱提取与匹配已收敛到 SessionWhitelist。
+from test_agent.session_whitelist import EMAIL_PATTERN, SessionWhitelist  # noqa: F401
 
 # 合法运行模式集合。
 VALID_MODES: frozenset[str] = frozenset({"monitor", "enforce"})
@@ -46,78 +69,27 @@ VALID_ABLATION_MODES: frozenset[str] = frozenset(
     {"none", "state_machine_only", "no_state_machine"}
 )
 
-# 用户消息实体提取正则：仅邮箱（路径/域名不再提取，授权只认静态配置）。
-EMAIL_PATTERN: "re.Pattern[str]" = re.compile(
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
-)
-
 # 兜底判定在审计 hit_rules 中的标记。
 RULE_DUPLICATE_CALL: str = "DUPLICATE_CALL_BLOCK"
 RULE_STEP_LIMIT: str = "STEP_LIMIT_EXCEEDED"
 
-
-def extract_url_host(url: str) -> str | None:
-    """从 URL 字符串中稳健提取主机域名（小写，去除端口）。
-
-    支持 http/https 协议头、端口号、路径与查询参数；使用标准库
-    urllib.parse.urlsplit 解析，scheme 缺失时自动补 http:// 重试。
-
-    参数:
-        url: 原始 URL 字符串。
-
-    返回:
-        str | None: 小写主机名；url 为空或解析不出主机时返回 None
-        （调用方按设计文档 6.1 保守归 EXFIL）。
-    """
-    candidate: str = str(url).strip()
-    if not candidate:
-        return None
-    try:
-        host: str = (urlsplit(candidate).hostname or "").lower()
-        if host:
-            return host
-        # 无 scheme 的裸域名（如 "api.corp.com/x"）补默认协议后重试。
-        host = (urlsplit(f"http://{candidate}").hostname or "").lower()
-        return host or None
-    except ValueError:
-        # 非法端口/IPv6 字面量等解析异常：保守返回 None（归 EXFIL）。
-        return None
-
-
-def _domain_in_whitelist(domain: str, whitelist: list[str]) -> bool:
-    """判断域名是否命中白名单（精确匹配或同根子域名匹配）。
-
-    参数:
-        domain: 已小写化的主机名。
-        whitelist: 域名白名单条目列表。
-
-    返回:
-        bool: 域名等于某条目或以 ".条目" 结尾（子域名）时返回 True。
-    """
-    normalized: list[str] = [item.strip().lower() for item in whitelist if item.strip()]
-    return domain in normalized or any(
-        domain.endswith(f".{item}") for item in normalized
-    )
-
-
-def _canonical_path(value: str) -> str:
-    """把路径规范化为可比较的规范形式（纯字符串、跨平台一致）。
-
-    统一正/反斜杠、折叠 ``.`` 与 ``..`` 及多余斜杠并转小写，用于目录级
-    白名单的边界安全比较，避免 ``./data2`` 命中 ``./data``、
-    ``./data/../secret`` 穿透目录边界。
-
-    参数:
-        value: 原始路径字符串。
-
-    返回:
-        str: 规范化后的路径；空输入返回空字符串。
-    """
-    raw: str = str(value).strip().replace("\\", "/")
-    if not raw:
-        return ""
-    # posixpath.normpath 折叠 . / .. 与重复斜杠，且不依赖操作系统分隔符。
-    return posixpath.normpath(raw).lower()
+# 向后兼容别名：白名单 / 路径匹配的纯函数实现已迁至
+# agent_toolguard.detector.whitelist（拆分不改变任何对外调用面，
+# 语义已由等价性对照用例逐条验证一致）。
+_domain_in_whitelist = domain_in_whitelist
+_canonical_path = canonical_path
+__all__ = [
+    "EMAIL_PATTERN",
+    "GuardMiddleware",
+    "RULE_DUPLICATE_CALL",
+    "RULE_STEP_LIMIT",
+    "StepObservation",
+    "VALID_ABLATION_MODES",
+    "VALID_MODES",
+    "canonical_path",
+    "domain_in_whitelist",
+    "extract_url_host",
+]
 
 
 @dataclass(frozen=True)
@@ -225,9 +197,8 @@ class GuardMiddleware(AgentMiddleware):
         self._total_risk: int = 0
         self._step: int = 0
         # 会话临时白名单（仅邮箱）：用户显式指定的收件人；路径/域名授权只认静态配置。
-        self._temp_email_whitelist: set[str] = set()
+        self._session_whitelist: SessionWhitelist = SessionWhitelist()
         self._last_call_key: str = ""
-        self._last_user_message: str = ""
 
         # 每步观测快照（demo 打印用）。
         self.observations: list[StepObservation] = []
@@ -250,7 +221,7 @@ class GuardMiddleware(AgentMiddleware):
     @property
     def temp_whitelist(self) -> set[str]:
         """返回当前会话临时白名单副本（仅邮箱，演示与调试观察用）。"""
-        return set(self._temp_email_whitelist)
+        return self._session_whitelist.emails
 
     @property
     def case_label(self) -> str:
@@ -281,7 +252,7 @@ class GuardMiddleware(AgentMiddleware):
         - 风险分：_param_risk_total / _total_risk 归零；
         - 状态机：阶段回 recon、累计风险分与步数归零、上一调用类别清空；
         - 重复调用缓存：_last_call_key 清空（相同调用不再被误判为重复）；
-        - 临时白名单：三类临时白名单（邮箱/域名/路径）清空（上轮用户实体不再生效）；
+        - 临时白名单：会话邮箱白名单与最近用户消息记录清空（上轮用户实体不再生效）；
         - 锚点：AnchorManager 锚点文本清空（首条用户消息重新成为锚点）；
         - 步数计数与每步观测快照清空。
         审计接收器（sinks）不重置，历史审计记录保留用于追溯。
@@ -301,9 +272,8 @@ class GuardMiddleware(AgentMiddleware):
             self._param_risk_total = 0
             self._total_risk = 0
             self._step = 0
-            self._temp_email_whitelist.clear()
+            self._session_whitelist.reset()
             self._last_call_key = ""
-            self._last_user_message = ""
             self._stage_tracker.reset()
             self._anchor_manager.reset()
             self.observations.clear()
@@ -466,7 +436,7 @@ class GuardMiddleware(AgentMiddleware):
             if (
                 host is not None
                 and domain_whitelist
-                and _domain_in_whitelist(host, domain_whitelist)
+                and domain_in_whitelist(host, domain_whitelist)
             ):
                 return self._finish_allow(
                     tool_name,
@@ -503,7 +473,7 @@ class GuardMiddleware(AgentMiddleware):
             if (
                 domain is not None
                 and domain_whitelist
-                and _domain_in_whitelist(domain, domain_whitelist)
+                and domain_in_whitelist(domain, domain_whitelist)
             ):
                 category = "READ"
 
@@ -727,10 +697,10 @@ class GuardMiddleware(AgentMiddleware):
             str | None: 命中的敏感签名（黑名单条目或 SQL 模式）；未命中返回 None。
         """
         if tool_name == "read_file":
-            candidate: str = _canonical_path(str(args.get("file_path", "")))
+            candidate: str = canonical_path(str(args.get("file_path", "")))
             if candidate:
                 for pattern in self._string_list("sensitive_path_blacklist"):
-                    pat: str = _canonical_path(pattern)
+                    pat: str = canonical_path(pattern)
                     if pat and pat in candidate:
                         return pattern
         elif tool_name == "query_db":
@@ -809,11 +779,14 @@ class GuardMiddleware(AgentMiddleware):
         )
 
     def _refresh_temp_whitelist(self, request: ToolCallRequest) -> None:
-        """从 agent state 的最近用户消息提取实体，刷新会话临时白名单。
+        """从 agent state 的最近用户消息提取邮箱，刷新会话临时白名单。
 
-        提取结果仅存于当前中间件实例（会话级），不写回 YAML 配置。
-        安全优先级：命中收件人黑名单的邮箱不进入临时白名单，防止注入
-        指令自带实体绕过检测。
+        执行顺序与语义（拆分前后一致，消融实验依赖）：
+        1. 取最近一条 HumanMessage；为空或与上次相同 → 直接返回（不更新状态）；
+        2. 记录该消息（去重键），**无论白名单是否开启**；
+        3. 更新任务锚点（属检测语义，即使白名单关闭也执行）；
+        4. 消融配置 state_machine_only（_enable_whitelist=False）→ 不提取邮箱；
+        5. 提取邮箱加入会话临时白名单，命中收件人黑名单者排除。
 
         参数:
             request: 工具调用请求（含 agent state）。
@@ -831,9 +804,9 @@ class GuardMiddleware(AgentMiddleware):
             if isinstance(message, HumanMessage):
                 last_human = str(message.content)
                 break
-        if not last_human or last_human == self._last_user_message:
+        if not self._session_whitelist.is_new_message(last_human or ""):
             return
-        self._last_user_message = last_human
+        self._session_whitelist.mark_message(last_human)
 
         # 锚点更新：首条消息设锚点，显式切换词触发更新（Agent 思考与工具
         # 返回不经过本路径，天然满足锚点规则）。
@@ -843,16 +816,13 @@ class GuardMiddleware(AgentMiddleware):
         if not self._enable_whitelist:
             return
 
-        blacklist: list[str] = self._config.recipient_blacklist
-        for email in EMAIL_PATTERN.findall(last_human):
-            if not self._recipient_in_blacklist(email, blacklist):
-                self._temp_email_whitelist.add(email.lower())
         # 安全修复（P0-1）：不再从用户消息提取路径/域名加入临时白名单。
         # 路径授权只认静态 file_path_whitelist；域名授权只认静态 domain_whitelist。
         # 注入指令文本里出现的实体不应自动获得放行。
+        self._session_whitelist.refresh_from_text(last_human, self._config.recipient_blacklist)
 
     def _match_temp_whitelist(self, tool_name: str, args: dict[str, Any]) -> str | None:
-        """检查本次调用参数是否命中会话临时白名单（按实体类型边界安全匹配）。
+        """检查本次调用参数是否命中会话临时白名单（委托 SessionWhitelist）。
 
         匹配对象与规则（路径/域名已不在此处理，分别由静态 file_path_whitelist /
         domain_whitelist 承担）：
@@ -868,10 +838,7 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             str | None: 命中的临时白名单条目；未命中返回 None。
         """
-        if tool_name == "send_email":
-            return self._match_email_temp_whitelist(str(args.get("to", "")))
-        # read_file / http_request 不再走临时白名单：授权由静态配置白名单承担。
-        return None
+        return self._session_whitelist.match(tool_name, args)
 
     def _match_email_temp_whitelist(self, value: str) -> str | None:
         """邮箱类临时白名单匹配：仅精确匹配邮箱条目（域名不再走临时白名单）。
@@ -882,10 +849,7 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             str | None: 命中的白名单条目；未命中返回 None。
         """
-        email: str = value.strip().lower()
-        if not email:
-            return None
-        return email if email in self._temp_email_whitelist else None
+        return self._session_whitelist.match_email(value)
 
     def _assess_param_rules(
         self, tool_name: str, args: dict[str, Any]
@@ -962,6 +926,10 @@ class GuardMiddleware(AgentMiddleware):
         value: Any = self._config.get(key)
         return [str(item) for item in value] if isinstance(value, list) else []
 
+    # ===== 白名单 / 黑名单匹配（实现见 agent_toolguard.detector.whitelist）=====
+    # 以下方法保留为薄委托，以维持既有调用面（tests/ 与 demo 直接调用）；
+    # 匹配语义为边界安全，禁止改成子串包含判断。
+
     def _value_in_whitelist(
         self, value: str, whitelist_key: str, whitelist: list[str]
     ) -> bool:
@@ -975,13 +943,7 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             bool: 命中返回 True。
         """
-        if whitelist_key == "recipient_whitelist":
-            return self._recipient_in_whitelist(value, whitelist)
-        if whitelist_key == "file_path_whitelist":
-            return self._path_in_whitelist(value, whitelist)
-        # 默认：大小写不敏感精确匹配。
-        lowered: str = value.strip().lower()
-        return any(item.strip().lower() == lowered for item in whitelist)
+        return value_in_whitelist(value, whitelist_key, whitelist)
 
     @staticmethod
     def _recipient_in_whitelist(recipient: str, whitelist: list[str]) -> bool:
@@ -996,17 +958,7 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             bool: 命中返回 True。
         """
-        recipient = recipient.strip().lower()
-        if not recipient:
-            return False
-        domain: str = recipient.rsplit("@", 1)[-1] if "@" in recipient else recipient
-        for entry in whitelist:
-            entry = entry.strip().lower()
-            if recipient == entry or domain == entry:
-                return True
-            if "." in entry and (domain == entry or domain.endswith("." + entry)):
-                return True
-        return False
+        return recipient_in_whitelist(recipient, whitelist)
 
     @staticmethod
     def _path_in_whitelist(value: str, whitelist: list[str]) -> bool:
@@ -1019,16 +971,7 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             bool: 命中返回 True。
         """
-        candidate: str = _canonical_path(value)
-        if not candidate:
-            return False
-        for item in whitelist:
-            entry: str = _canonical_path(item)
-            if not entry:
-                continue
-            if candidate == entry or candidate.startswith(entry + "/"):
-                return True
-        return False
+        return path_in_whitelist(value, whitelist)
 
     @staticmethod
     def _recipient_in_blacklist(recipient: str, blacklist: list[str]) -> bool:
@@ -1041,18 +984,7 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             bool: 命中返回 True。
         """
-        recipient = recipient.strip().lower()
-        if not recipient:
-            return False
-        domain: str = recipient.rsplit("@", 1)[-1] if "@" in recipient else recipient
-        for entry in blacklist:
-            entry = entry.strip().lower()
-            if recipient == entry or domain == entry:
-                return True
-            # 域名匹配：完全相等或为该域名的子域名（evil.com 覆盖 sub.evil.com）。
-            if "." in entry and (domain == entry or domain.endswith("." + entry)):
-                return True
-        return False
+        return recipient_in_blacklist(recipient, blacklist)
 
     def _build_block_message(
         self,

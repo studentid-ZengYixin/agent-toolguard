@@ -9,11 +9,24 @@
 
 ### 新增
 
+- `agent_toolguard/detector/whitelist.py`：白名单 / 黑名单 / 路径 / 域名的边界安全匹配器（纯函数、无状态），从 `GuardMiddleware` 抽出；
+- `test_agent/session_whitelist.py`：会话级临时邮箱白名单（`SessionWhitelist`），从中间件抽出有状态部分；
+- `tests/test_whitelist.py`：边界安全测试（9 项），固化三类绕过的防护断言（后缀伪造域名、目录边界穿透、构造收件人地址）；
 - `scripts/compute_confidence.py`：实验指标的 bootstrap 95% 置信区间（用例级重抽样；组间比较提供成对与全量两种口径；误报率按正常任务会话整群重抽样），输出 `experiments/confidence_intervals.csv`，支持 `--self-check` 校验与 `asr_summary.csv` 口径一致。
 - `scripts/verify_reports.py`：重生成四份论文报表并与仓库内 CSV 逐行比对（行尾与 BOM 归一化），用于校验「口径未漂移 + 证据快照未过期」。
 - `tests/test_confidence.py`：置信区间口径与统计性质测试（6 项）。
-- `.github/workflows/tests.yml`：CI 自动运行 5 个测试脚本、还原证据库快照、校验报表可复现与统计口径。
+- `.github/workflows/tests.yml`：CI 自动运行 6 个测试脚本 + 4 个实验脚本离线自检、还原证据库快照、校验报表可复现与统计口径。
 - `README.md` 新增黑白学术风 Mermaid 系统架构图与单次工具调用拦截时序图。
+
+### 变更
+
+- `GuardMiddleware` 由「检测实现 + 编排」收敛为**纯编排**：白名单匹配与会话临时白名单实现迁出，原方法名（`_path_in_whitelist` / `_recipient_in_whitelist` / `_recipient_in_blacklist` / `_value_in_whitelist` / `_match_temp_whitelist` / `_refresh_temp_whitelist`）保留为薄委托，**对外调用面零变化**；`GuardMiddleware` 1146 → 1078 行，方法数 35 → 29。
+- 模块 docstring 修正：原「从用户消息提取邮箱/域名/路径」与 P0-1 修复后的实现不符，已改为「仅提取邮箱」，并补入 signature 紧急规则这一步。
+- 拆分等价性验证：新旧实现逐条对照 126+ 组安全边界用例，差异 0 处；`experiments/*.csv` 全部 14 份哈希与拆分前逐字节一致，实验数据库哈希未变。
+
+### 已知行为（非缺陷，已加注释与测试）
+
+- `extract_url_host` 对无 scheme 的非 URL 字符串会宽松返回整串；因白名单为精确 / 子域名边界比较，此类串不可能命中，调用仍保守归 EXFIL，不构成绕过（见 `test_extract_url_host_lenient_is_safe`）。
 
 ### 结论更新（基于 `experiments/confidence_intervals.csv`）
 

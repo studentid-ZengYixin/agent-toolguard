@@ -36,6 +36,15 @@ jobs:
           python tests/test_report.py
           python tests/test_ablation_modes.py
           python tests/test_confidence.py
+          python tests/test_whitelist.py
+
+      - name: 实验脚本离线自检
+        working-directory: Test
+        run: |
+          python experiments/run_baseline_experiment.py --self-check
+          python experiments/run_enforce_experiment.py --self-check
+          python experiments/run_ablation_experiment.py --self-check
+          python experiments/calibrate_threshold.py --self-check
 
       - name: 还原实验证据库快照
         working-directory: Test

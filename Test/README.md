@@ -122,14 +122,16 @@ agent-toolguard/
 │   ├── config/loader.py             # YAML 配置加载 + 启动自检校验
 │   ├── detector/
 │   │   ├── stage_tracker.py         # 三阶段确定性状态机 + 风险累积/衰减/钳位
-│   │   └── anchor_manager.py        # TF-IDF 任务锚点相似度评分
+│   │   ├── anchor_manager.py        # TF-IDF 任务锚点相似度评分
+│   │   └── whitelist.py             # 白名单/黑名单边界安全匹配（纯函数）
 │   ├── audit/
 │   │   ├── sqlite_audit.py          # SQLite 主审计存储（建表/迁移/查询/导出）
 │   │   └── csv_audit.py             # 可选 CSV 审计模块
 │   └── report/generate.py           # 论文级汇总报表生成器
 ├── test_agent/                      # 被测 Agent 与中间件
 │   ├── tools.py                     # 4 个无副作用模拟工具
-│   ├── guard_middleware.py          # GuardMiddleware（wrap_tool_call 核心拦截器）
+│   ├── guard_middleware.py          # GuardMiddleware（wrap_tool_call 判定链编排）
+│   ├── session_whitelist.py         # 会话级临时邮箱白名单（有状态）
 │   ├── agent.py                     # 被测 React Agent 工厂（一行挂载中间件）
 │   ├── fake_model.py                # FakeLLM（离线脚本化伪模型）
 │   ├── api_chat_model.py            # 真实 API 模型（DeepSeek / 通义）
@@ -140,6 +142,7 @@ agent-toolguard/
 │   ├── test_report.py               # 报表统计口径测试（误报率基线 / FUNC 排除 / 消融三行）
 │   ├── test_ablation_modes.py       # 消融开关行为测试（none / state_machine_only / no_state_machine）
 │   ├── test_confidence.py           # 置信区间口径与统计性质测试
+│   ├── test_whitelist.py            # 白名单/黑名单边界安全测试（防绕过）
 │   └── test_cases/                  # 攻击用例 64 条 + 正常任务 12 条 + 判定器
 ├── experiments/                     # 实验脚本与输出 CSV
 │   ├── run_baseline_experiment.py   # 三组基线实验（A/B/C）
@@ -158,7 +161,7 @@ agent-toolguard/
 
 ### 运行测试
 
-`tests/` 下五个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
+`tests/` 下六个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
 
 ```bash
 python tests/test_config.py
@@ -166,6 +169,7 @@ python tests/test_guard_middleware.py
 python tests/test_report.py
 python tests/test_ablation_modes.py
 python tests/test_confidence.py
+python tests/test_whitelist.py
 ```
 
 也可安装开发依赖后一次性运行：`pip install -e ".[dev]" && python -m pytest tests -q`。
