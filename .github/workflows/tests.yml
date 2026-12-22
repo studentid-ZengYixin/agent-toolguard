@@ -1,0 +1,50 @@
+name: tests
+
+# 触发时机：推送到 main / 任意分支，以及 Pull Request。
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: Test/requirements.txt
+
+      - name: 安装锁定依赖
+        working-directory: Test
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 运行全部测试脚本（不调用 API）
+        working-directory: Test
+        run: |
+          python tests/test_config.py
+          python tests/test_guard_middleware.py
+          python tests/test_report.py
+          python tests/test_ablation_modes.py
+          python tests/test_confidence.py
+
+      - name: 还原实验证据库快照
+        working-directory: Test
+        run: python scripts/snapshot_evidence_db.py --restore --force
+
+      - name: 校验报表可复现（重生成 CSV 与仓库内一致）
+        working-directory: Test
+        run: python scripts/verify_reports.py
+
+      - name: 校验置信区间脚本口径
+        working-directory: Test
+        run: python scripts/compute_confidence.py --self-check

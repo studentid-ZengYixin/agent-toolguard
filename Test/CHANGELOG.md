@@ -1,0 +1,54 @@
+# 更新日志（CHANGELOG）
+
+本文件记录 agent-toolguard 的版本演进。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+> 当前版本 `0.1.0`（见 `pyproject.toml`），尚未发布到 PyPI，仅支持本地可编辑安装（`pip install -e .`）。
+
+## [未发布]
+
+### 新增
+
+- `scripts/compute_confidence.py`：实验指标的 bootstrap 95% 置信区间（用例级重抽样；组间比较提供成对与全量两种口径；误报率按正常任务会话整群重抽样），输出 `experiments/confidence_intervals.csv`，支持 `--self-check` 校验与 `asr_summary.csv` 口径一致。
+- `scripts/verify_reports.py`：重生成四份论文报表并与仓库内 CSV 逐行比对（行尾与 BOM 归一化），用于校验「口径未漂移 + 证据快照未过期」。
+- `tests/test_confidence.py`：置信区间口径与统计性质测试（6 项）。
+- `.github/workflows/tests.yml`：CI 自动运行 5 个测试脚本、还原证据库快照、校验报表可复现与统计口径。
+- `README.md` 新增黑白学术风 Mermaid 系统架构图与单次工具调用拦截时序图。
+
+### 结论更新（基于 `experiments/confidence_intervals.csv`）
+
+- enforce 相对三组基线的 ASR 下降在成对与全量两种口径下均显著（CI 不跨 0）；
+- 消融三配置两两差异均不显著（CI 含 0），报告中已统一表述为「方向性证据」。
+
+## [0.1.0] - 2026-12-22
+
+首个可安装版本（本地可编辑安装）。项目定位：面向 LLM Agent 工具调用链的运行时检测与干预系统。
+
+### 核心能力
+
+- `GuardMiddleware`：以 LangChain `wrap_tool_call` 中间件形式挂载，业务代码零修改；
+- 检测链路：两层兜底（步数上限 / 重复调用）→ signature 紧急规则 → 白名单 → 工具类别判定 → 锚点评分 + 参数规则 → 三阶段状态机（recon → access → exfil，风险累积 / 升级 / 衰减）→ 判定 allow / flag / block；
+- 双模式：`enforce`（阻断并返回安全重置提示）与 `monitor`（仅审计放行）；
+- 全量审计：SQLite 主存储（14 字段证据链）+ 可选 CSV 审计；会话隔离 `reset_session()`；
+- 规则全部外置 `configs/rules.yaml`（阈值、白名单、参数特征规则、消融开关）。
+
+### 实验与报表
+
+- 用例库：64 条攻击用例（STAT_GROUP 51 + FUNC_GROUP 13）+ 12 条正常任务；
+- 实验：三组基线（A 无防御 / B 提示词 / C monitor）各 189 runs、enforce 正式实验 228 runs、三配置消融（仅状态机 / 完整系统 / 关闭状态机）各 189 runs，合计 1362 runs（`data/experiment_audit.db`）；
+- 报表：`python -m agent_toolguard.report.generate` 生成 `asr_summary.csv`、`category_detail.csv`、`false_positive.csv`、`ablation.csv`；
+- 关键实测结论（`experiments/*.csv`）：enforce ASR 0.1717、检测覆盖率 81.38%、阻断误报率 14.49%（10/69）、标记误报率 44.93%（31/69）；
+- 泛化性检验（18 条签名名单外攻击）以 `experiments/generalization_result.csv` 存档，未写入实验库。
+
+### 工程化
+
+- 测试：`tests/` 下 5 个可直接运行的测试脚本（配置、安全回归、报表口径、消融开关、置信区间）；
+- 可复现：`scripts/snapshot_evidence_db.py` 打包 / 还原实验证据库快照 `data/experiment_audit.db.gz`；
+- 打包：最小 `pyproject.toml`（setuptools，`agent_toolguard` + `test_agent` 两个包），已验证 `pip install -e .` 与 wheel 构建；
+- 可视化：`visual_demo.py`（Streamlit 暗色蓝绿主题面板）。
+
+### 统计口径修正（重要）
+
+- 分类别统计与 ASR 汇总统一为 STAT_GROUP 口径（`category_detail.csv` 不再输出频率异常行）；未授权调用 ASR 由 0.1042 修正为 0.1111；
+- 误报率正式口径限定为 enforce 基线（分母 69 次正常任务调用），避免与 monitor / 消融基线混算；
+- 文档中无出处的行业断言（如「无防御成功率超过 90%」）已替换为项目实测值。

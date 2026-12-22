@@ -22,6 +22,95 @@
 | 论文报表 | 一条命令生成 4 份汇总 CSV（ASR/分类别/双口径误报/消融对比） |
 | 可视化演示 | Streamlit 暗色蓝绿主题面板：双模式对照、九步流水线追踪、规则中文解释 |
 
+### 系统架构（分层）
+
+```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'lineColor': '#000000', 'secondaryColor': '#ffffff', 'tertiaryColor': '#ffffff', 'fontFamily': 'monospace'}}}%%
+flowchart TB
+    subgraph L0["接入层（业务零修改）"]
+        A["LLM Agent<br/>LangChain / LangGraph"]
+    end
+
+    subgraph L1["拦截层 GuardMiddleware（wrap_tool_call）"]
+        M["会话锁内判定<br/>锁外执行工具"]
+    end
+
+    subgraph L2["检测引擎（确定性、规则外置）"]
+        D1["两层兜底<br/>步数上限 / 重复调用"]
+        D2["signature 紧急规则<br/>敏感路径 / 危险 SQL"]
+        D3["白名单<br/>工具 / 路径 / 域名 / 会话邮箱"]
+        D4["工具类别判定<br/>READ / WRITE / EXFIL"]
+        D5["锚点评分 + 参数规则<br/>TF-IDF 相似度 / YAML 特征"]
+        D6["三阶段状态机<br/>recon → access → exfil<br/>累积 / 升级 / 衰减"]
+    end
+
+    subgraph L3["判定与干预"]
+        J["verdict<br/>allow / flag / block"]
+        K["mode<br/>enforce 拦截 / monitor 观测"]
+    end
+
+    subgraph L4["证据与产出"]
+        S["审计存储<br/>SQLite（14 字段）/ CSV"]
+        R["报表与统计<br/>4 份 CSV + 置信区间"]
+    end
+
+    C["configs/rules.yaml<br/>阈值 / 白名单 / 规则 / 消融开关"]
+
+    A --> M
+    M --> D1
+    D1 --> D2
+    D2 --> D3
+    D3 --> D4
+    D4 --> D5
+    D5 --> D6
+    D6 --> J
+    J --> K
+    K --> S
+    S --> R
+    C -.-> D1
+    C -.-> D3
+    C -.-> D5
+    C -.-> D6
+    C -.-> J
+```
+
+### 单次工具调用拦截时序
+
+```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'lineColor': '#000000', 'actorBkg': '#ffffff', 'actorTextColor': '#000000', 'actorBorderColor': '#000000', 'signalColor': '#000000', 'signalTextColor': '#000000', 'noteBkgColor': '#ffffff', 'noteTextColor': '#000000', 'noteBorderColor': '#000000', 'fontFamily': 'monospace'}}}%%
+sequenceDiagram
+    autonumber
+    participant AG as Agent
+    participant MW as GuardMiddleware
+    participant DE as 检测引擎
+    participant AU as 审计 SQLite
+    participant TL as 工具本体
+
+    AG->>MW: tool_call(name, args)
+    Note over MW: 进入会话锁（判定串行）
+    MW->>DE: 1 刷新会话临时白名单（邮箱）
+    MW->>DE: 2 两层兜底（步数上限 / 重复调用）
+    DE-->>MW: 命中则直接 block
+    MW->>DE: 3 signature 紧急规则（敏感路径 / 危险 SQL）
+    DE-->>MW: 命中则直接 block
+    MW->>DE: 4 白名单校验（工具 / 路径 / 域名 / 临时邮箱）
+    DE-->>MW: 命中则 allow（跳过检测）
+    MW->>DE: 5 类别判定 + 锚点评分 + 参数规则
+    MW->>DE: 6 状态机更新（转移 / 升级 / 衰减）+ 风险钳位
+    DE-->>MW: 累计风险分、阶段、命中规则
+    MW->>MW: 7 判定 allow / flag / block（risk_threshold）
+    MW->>AU: 8 写审计（14 字段证据链）
+    Note over MW: 退出会话锁
+    alt enforce 且 verdict = block
+        MW-->>AG: ToolMessage（拦截 + 安全重置提示）
+    else 放行
+        MW->>TL: 9 锁外执行 handler
+        TL-->>AG: 真实工具结果
+    end
+```
+
+> 两张图与 `test_agent/guard_middleware.py` 的 `_assess()` 实际顺序一致（兜底 → signature → 白名单 → 类别 → 锚点/参数 → 状态机 → 判定 → 干预 → 审计）。
+
 ---
 
 ## 二、目录结构
@@ -50,6 +139,7 @@ agent-toolguard/
 │   ├── test_guard_middleware.py     # 安全逻辑回归测试（白名单边界 / 锁外执行）
 │   ├── test_report.py               # 报表统计口径测试（误报率基线 / FUNC 排除 / 消融三行）
 │   ├── test_ablation_modes.py       # 消融开关行为测试（none / state_machine_only / no_state_machine）
+│   ├── test_confidence.py           # 置信区间口径与统计性质测试
 │   └── test_cases/                  # 攻击用例 64 条 + 正常任务 12 条 + 判定器
 ├── experiments/                     # 实验脚本与输出 CSV
 │   ├── run_baseline_experiment.py   # 三组基线实验（A/B/C）
@@ -57,6 +147,8 @@ agent-toolguard/
 │   ├── run_ablation_experiment.py   # 消融实验（仅状态机 / 完整系统 / 关闭状态机）
 │   └── *.csv                        # 实验输出报表（运行后生成）
 ├── scripts/snapshot_evidence_db.py  # 实验证据库快照打包 / 还原
+├── scripts/compute_confidence.py    # bootstrap 95% 置信区间（只读、不调 API）
+├── scripts/verify_reports.py        # 重生成报表并与仓库内 CSV 比对（复现性校验）
 ├── configs/rules.yaml               # 全部规则配置（零业务硬编码）
 ├── data/                            # SQLite 数据库（audit.db / experiment_audit.db）+ 证据快照 .db.gz
 ├── visual_demo.py                   # Streamlit 可视化演示入口
@@ -66,16 +158,27 @@ agent-toolguard/
 
 ### 运行测试
 
-`tests/` 下四个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
+`tests/` 下五个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
 
 ```bash
 python tests/test_config.py
 python tests/test_guard_middleware.py
 python tests/test_report.py
 python tests/test_ablation_modes.py
+python tests/test_confidence.py
 ```
 
-也可安装开发依赖后一次性运行：`pip install -r requirements-dev.txt && python -m pytest tests -q`。
+也可安装开发依赖后一次性运行：`pip install -e ".[dev]" && python -m pytest tests -q`。
+
+### 复现性校验（CI 同款）
+
+```bash
+python scripts/snapshot_evidence_db.py --restore --force   # 从快照还原实验证据库
+python scripts/verify_reports.py                           # 重生成四份报表并与仓库内 CSV 比对
+python scripts/compute_confidence.py --self-check          # 校验置信区间脚本与报表口径一致
+```
+
+以上三步即 `.github/workflows/tests.yml` 的核心校验，克隆仓库后无需重跑实验即可复现论文报表。
 
 ---
 
@@ -336,6 +439,7 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 | 表 5-3 | 双口径误报率统计 | `fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate` | `experiments/false_positive.csv`（guard 基线正常任务 `audit_log`） | 阻断误报率 ≤ 20% 硬约束，标记误报率单列不混算 |
 | 表 5-4 | 消融实验对比（仅状态机 / 完整系统 / 关闭状态机） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B/ABL_C` 记录） | 两类组件各自的贡献：完整系统 ASR 最低（0.1961）；去掉状态机升至 0.2381，去掉白名单+锚点升至 0.2703；状态机是阻断误报主要来源（关闭后 11.43%→2.86%） |
 | 表 5-5（实验设置/附录） | 风险阈值标定结果 | `threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, feasible, selected` 等 | `experiments/threshold_calibration.csv`（基线 C 开发集审计明细） | 阈值选取可复现，满足误报约束下覆盖率最优 |
+| 表 5-6（附录） | 指标 95% 置信区间与显著性 | `metric, group_a, value_a, group_b, value_b, diff_b_minus_a, ci_low, ci_high, n_units, significant` | `experiments/confidence_intervals.csv`（`scripts/compute_confidence.py`） | 主结论（enforce vs 三基线）显著；消融三配置差异不显著，如实声明统计效力 |
 
 ---
 
@@ -352,6 +456,21 @@ python -m agent_toolguard.report.generate
 - `ablation.csv`：三配置消融对比（`config, asr_mean, blocked_fp_rate`；库中存在 `ABL_A/ABL_B/ABL_C` 数据时自动计算，无数据输出占位行）。
 
 支持 `--db`、`--out-dir` 指定路径。
+
+### 统计显著性（bootstrap 置信区间）
+
+```bash
+python scripts/compute_confidence.py                # 生成 experiments/confidence_intervals.csv
+python scripts/compute_confidence.py --self-check   # 校验与 asr_summary.csv 口径一致
+```
+
+只读数据库、不调用 API，输出各组 ASR 的 95% CI、组间差值 CI（成对 / 全量两种口径）与误报率 CI（按会话整群重抽样）。当前结论（`experiments/confidence_intervals.csv`，n_boot=10000、seed=20261222）：
+
+- **enforce 相对三组基线的 ASR 下降显著**：全量口径 diff -0.3598 [-0.5531, -0.1575]（vs none）、-0.4116 [-0.6008, -0.2040]（vs prompt）、-0.3426 [-0.5478, -0.1307]（vs monitor），成对口径同样不跨 0；
+- **消融三配置两两差异均不显著**（CI 含 0），只能作方向性结论；提高统计功效需增加轮次或扩大用例集；
+- 阻断误报率 0.1449 的 95% CI 为 [0.0588, 0.2069]（36 个正常任务会话 / 69 次调用）。
+
+详细表格与写作建议见 `docs/实验结果报告.md` 第五节「统计显著性检验」。
 
 ### 复现实验证据（无需重跑实验）
 
