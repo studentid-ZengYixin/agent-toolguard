@@ -21,7 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(PROJECT_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
-import compute_confidence as cc  # noqa: E402
+import compute_confidence as cc
 
 
 def test_case_asr_filters() -> None:

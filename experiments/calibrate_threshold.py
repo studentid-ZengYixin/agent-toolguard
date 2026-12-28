@@ -39,7 +39,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent_toolguard.config.loader import ConfigLoader  # noqa: E402
+from agent_toolguard.config.loader import ConfigLoader
 
 # ===== 常量定义（与报告生成器 / 实验脚本口径一致） =====
 DEFAULT_DB_PATH: Path = PROJECT_ROOT / "data" / "experiment_audit.db"

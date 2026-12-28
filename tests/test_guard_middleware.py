@@ -181,6 +181,33 @@ def test_async_wrap_tool_call_allow_and_block() -> None:
     assert block_result.content != "ok", "敏感路径命中后应返回拦截提示而非工具结果"
 
 
+def test_auto_session_from_runtime_thread_id() -> None:
+    """未显式传 session_id 时，自动从 LangGraph runtime 的 thread_id 解析并随会话切换重置状态。"""
+    mw = GuardMiddleware(ConfigLoader(), mode_override="enforce")
+    req_a = SimpleNamespace(
+        tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "t1"},
+        state={"messages": [HumanMessage(content="查数据")]},
+        runtime=SimpleNamespace(config={"configurable": {"thread_id": "thread-A"}}, context=None),
+    )
+    req_b = SimpleNamespace(
+        tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "t2"},
+        state={"messages": [HumanMessage(content="查数据")]},
+        runtime=SimpleNamespace(config={"configurable": {"thread_id": "thread-B"}}, context=None),
+    )
+    def handler(req) -> ToolMessage:
+        return ToolMessage(content="ok", tool_call_id=req.tool_call["id"])
+
+    mw.wrap_tool_call(req_a, handler)
+    assert mw.session_id == "thread-A"
+    mw.wrap_tool_call(req_b, handler)
+    assert mw.session_id == "thread-B", "切换 thread_id 后应自动切换会话并重置状态"
+
+    # 显式传入 session_id 时不受 runtime thread_id 影响（实验脚本既有行为不变）
+    explicit = GuardMiddleware(ConfigLoader(), session_id="fixed", mode_override="enforce")
+    explicit.wrap_tool_call(req_a, handler)
+    assert explicit.session_id == "fixed"
+
+
 def test_assess_exception_fail_closed() -> None:
     """判定链内部异常时按 fail-closed 拦截，不向业务侧抛异常、不执行 handler。"""
     mw = _make_middleware()

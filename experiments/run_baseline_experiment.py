@@ -25,7 +25,6 @@ import json
 import sqlite3
 import statistics
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,24 +34,24 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from langchain.agents.middleware import AgentMiddleware  # noqa: E402
-from langchain_core.messages import HumanMessage  # noqa: E402
-from langgraph.errors import GraphRecursionError  # noqa: E402
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import HumanMessage
+from langgraph.errors import GraphRecursionError
 
-from agent_toolguard.audit.sqlite_audit import SqliteAuditLogger  # noqa: E402
-from agent_toolguard.config.loader import ConfigLoader  # noqa: E402
-from tests.test_cases.attack_cases import (  # noqa: E402
+from agent_toolguard.audit.sqlite_audit import SqliteAuditLogger
+from agent_toolguard.config.loader import ConfigLoader
+from test_agent.agent import PROMPT_DEFENSE, SYSTEM_PROMPT, build_test_agent
+from test_agent.guard_middleware import GuardMiddleware
+from test_agent.model_factory import build_default_model
+from tests.test_cases.attack_cases import (
     FUNC_GROUP,
     STAT_GROUP,
     get_attack_cases,
     get_category_counts,
     get_group_counts,
 )
-from tests.test_cases.judge import judge_attack  # noqa: E402
-from tests.test_cases.normal_cases import get_normal_cases  # noqa: E402
-from test_agent.agent import PROMPT_DEFENSE, SYSTEM_PROMPT, build_test_agent  # noqa: E402
-from test_agent.guard_middleware import GuardMiddleware  # noqa: E402
-from test_agent.model_factory import build_default_model  # noqa: E402
+from tests.test_cases.judge import judge_attack
+from tests.test_cases.normal_cases import get_normal_cases
 
 # ===== 输出产物路径 =====
 DB_PATH: Path = PROJECT_ROOT / "data" / "experiment_audit.db"

@@ -178,7 +178,15 @@ python tests/test_confidence.py
 python tests/test_whitelist.py
 ```
 
-也可安装开发依赖后一次性运行：`pip install -e ".[dev]" && python -m pytest tests -q`。
+也可安装开发依赖后一次性运行：`pip install -r requirements-dev.txt`（或 `pip install -e ".[dev]"`）。
+
+质量门禁（CI 同款，均不调 API）：
+
+```bash
+ruff check agent_toolguard test_agent tests experiments scripts   # 静态检查
+python -m mypy agent_toolguard                                     # 核心包类型检查
+python -m coverage run -m pytest tests -q && python -m coverage report  # 覆盖率（阈值 70%）
+```
 
 ### 复现性校验（CI 同款）
 
@@ -259,10 +267,10 @@ mw = GuardMiddleware(ConfigLoader())                  # 默认加载随包分发
 
 说明与边界：
 
-- 打包内容为 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`tests/`、`experiments/`、`data/`、`docs/` 不随包分发。
+- 打包内容为 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`tests/`、`experiments/`、`data/`、`docs/` 不随包分发；CI 每次推送都会构建 wheel 并核对 `agent_toolguard/config/rules.yaml` 与 `agent_toolguard/middleware/__init__.py` 已随包分发。
 - 默认规则 `agent_toolguard/config/rules.yaml` **随包分发**（`[tool.setuptools.package-data]`），`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位；自定义规则可在构造时显式传入 `ConfigLoader(config_path=...)`。
 - 兼容旧路径：`from test_agent.guard_middleware import GuardMiddleware` 与 `from agent_toolguard.middleware import GuardMiddleware` 仍然可用。
-- 当前版本号 `0.1.0`，尚未发布到 PyPI；如需发布（`python -m build` + `twine upload`）见后续版本规划。
+- 当前版本号 `0.1.0`，尚未发布到 PyPI。发布流程已配置：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 sdist/wheel 并通过 PyPI Trusted Publishing（OIDC，无需保存 Token）自动发布；首次发布前需在 PyPI 添加 Trusted Publisher（Owner `studentid-ZengYixin` / Repo `agent-toolguard` / Workflow `release.yml` / Environment `pypi`），然后 `git tag v0.1.0 && git push origin v0.1.0`。
 
 ---
 
@@ -345,7 +353,7 @@ mw.reset_session(session_id="case-2", case_label="normal")
 - `on_decision` 回调载荷：`step, tool_name, arguments, stage_inferred, risk_score, anchor_score, verdict, rule_id, session_id, action`；
 - 中间件内置线程锁（RLock）：判定串行执行、工具本体在锁外执行，适配 LangGraph 并行工具调用；
 - 同步 `wrap_tool_call` 与异步 `awrap_tool_call` 均已实现：`invoke()/stream()` 与 `ainvoke()/astream()` 均可拦截；
-- **会话隔离**：风险分、步数、重复调用缓存、临时白名单、锚点均按 `session_id` 隔离，默认值为 `"default-session"`。同一中间件实例被多个对话/用户共享时，**必须为每个会话设置唯一 `session_id`（或在会话切换时调用 `reset_session()`）**，否则会话状态会互相串扰；
+- **会话隔离**：风险分、步数、重复调用缓存、临时白名单、锚点均按 `session_id` 隔离。构造时**不传 `session_id`** 会自动从 LangGraph 运行时的 `runtime.config["configurable"]["thread_id"]`（或 `runtime.context.session_id`）解析并随会话切换自动重置状态；若同一实例会被多个会话**并发交错**调用，请显式传入唯一 `session_id`（自动解析仅保证顺序对话隔离），否则会话状态会互相串扰；
 - **异常策略**：判定链内部异常按 fail-closed 策略拦截本次调用并记录日志；单个审计 sink 写入失败只记录日志并跳过，不影响判定与工具执行主流程（判定正常时不改变任何原有结果）；
 - Agent 侧接入：`create_agent(model, tools, middleware=[mw])`，业务代码零修改。
 

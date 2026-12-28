@@ -35,8 +35,9 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
@@ -54,9 +55,10 @@ from agent_toolguard.detector.whitelist import (
     recipient_in_whitelist,
     value_in_whitelist,
 )
+
 # EMAIL_PATTERN 仅作为向后兼容的再导出（既有外部引用路径），本模块不再直接使用；
 # 会话临时白名单的邮箱提取与匹配已收敛到 SessionWhitelist。
-from test_agent.session_whitelist import EMAIL_PATTERN, SessionWhitelist  # noqa: F401
+from test_agent.session_whitelist import EMAIL_PATTERN, SessionWhitelist
 
 # 合法运行模式集合。
 VALID_MODES: frozenset[str] = frozenset({"monitor", "enforce"})
@@ -84,12 +86,12 @@ _domain_in_whitelist = domain_in_whitelist
 _canonical_path = canonical_path
 __all__ = [
     "EMAIL_PATTERN",
-    "GuardMiddleware",
     "RULE_DUPLICATE_CALL",
     "RULE_STEP_LIMIT",
-    "StepObservation",
     "VALID_ABLATION_MODES",
     "VALID_MODES",
+    "GuardMiddleware",
+    "StepObservation",
     "canonical_path",
     "domain_in_whitelist",
     "extract_url_host",
@@ -129,7 +131,7 @@ class GuardMiddleware(AgentMiddleware):
     def __init__(
         self,
         config: ConfigLoader,
-        session_id: str = "default-session",
+        session_id: str | None = None,
         sinks: list[Any] | None = None,
         mode_override: str | None = None,
         on_decision: Callable[[dict[str, Any]], None] | None = None,
@@ -141,6 +143,12 @@ class GuardMiddleware(AgentMiddleware):
         参数:
             config: 已加载 rules.yaml 的配置加载器。
             session_id: 会话标识；临时白名单与风险累计均以会话为界。
+                显式传入时全程固定使用该值（实验与批量脚本的既有行为）；
+                传 None（默认）时自动从 LangGraph 运行时的
+                ``runtime.config["configurable"]["thread_id"]``（或运行时上下文的
+                ``session_id``）解析会话标识，解析不到时退回 ``"default-session"``。
+                自动解析仅适配“同一时刻一个活跃会话”的顺序对话；若同一实例会被
+                多个会话并发交错调用，请显式传入唯一 session_id 或调用方按会话隔离实例。
             sinks: 审计接收器列表（SqliteAuditLogger / AuditLogger 等实现
                 log_event 接口的对象）；None 时不写审计。
             mode_override: 可选模式覆盖（monitor / enforce），用于实验切换；
@@ -173,7 +181,10 @@ class GuardMiddleware(AgentMiddleware):
                 f"未知消融配置: {effective_ablation}，仅支持 none / state_machine_only / no_state_machine"
             )
         self._config: ConfigLoader = config
-        self._session_id: str = session_id
+        # session_id=None 表示自动解析模式：首次调用时从 LangGraph runtime 的
+        # thread_id / 上下文 session_id 绑定；显式传入则固定不变（既有行为）。
+        self._auto_session: bool = session_id is None
+        self._session_id: str = session_id if session_id is not None else "default-session"
         self._sinks: list[Any] = list(sinks or [])
         self._mode: str = mode
         self._on_decision: Callable[[dict[str, Any]], None] | None = on_decision
@@ -363,6 +374,44 @@ class GuardMiddleware(AgentMiddleware):
             return intercept
         return await handler(request)
 
+    @staticmethod
+    def _resolve_runtime_session_id(request: ToolCallRequest) -> str | None:
+        """从 LangGraph 运行时自动解析会话标识。
+
+        解析顺序：``request.runtime.config["configurable"]["thread_id"]`` →
+        ``request.runtime.context`` 的 ``session_id``（对象属性或字典键）→
+        ``request.state["session_id"]``；均不存在时返回 None（沿用当前会话标识）。
+
+        参数:
+            request: 工具调用请求（可能来自真实 LangGraph 运行时，也可能是测试桩对象）。
+
+        返回:
+            str | None: 解析到的会话标识；无法解析时为 None。
+        """
+        runtime: Any = getattr(request, "runtime", None)
+        if runtime is not None:
+            config: Any = getattr(runtime, "config", None)
+            if isinstance(config, dict):
+                configurable: Any = config.get("configurable")
+                if isinstance(configurable, dict):
+                    thread_id: Any = configurable.get("thread_id")
+                    if thread_id:
+                        return str(thread_id)
+            context: Any = getattr(runtime, "context", None)
+            if isinstance(context, dict):
+                context_sid: Any = context.get("session_id")
+            else:
+                context_sid = getattr(context, "session_id", None)
+            if context_sid:
+                return str(context_sid)
+
+        state: Any = getattr(request, "state", None)
+        if isinstance(state, dict):
+            state_sid: Any = state.get("session_id")
+            if state_sid:
+                return str(state_sid)
+        return None
+
     def _assess_safely(self, request: ToolCallRequest) -> ToolMessage | None:
         """在会话锁内执行判定，并把判定链内部异常隔离为 fail-closed 拦截。
 
@@ -385,8 +434,13 @@ class GuardMiddleware(AgentMiddleware):
         # 工具本体执行（handler）在锁外进行，避免慢工具阻塞其他并行调用。
         try:
             with self._state_lock:
+                if self._auto_session:
+                    resolved_session: str | None = self._resolve_runtime_session_id(request)
+                    if resolved_session and resolved_session != self._session_id:
+                        # 会话切换：清空上一会话状态，避免风险分/临时白名单串会话。
+                        self.reset_session(session_id=resolved_session)
                 return self._assess(request, tool_name, args, arguments_text, tool_call)
-        except Exception as exc:  # noqa: BLE001 - 安全组件的兜底隔离，需捕获全部异常
+        except Exception as exc:
             logger.exception("安全检测内部异常，按 fail-closed 策略拦截调用: tool=%s", tool_name)
             return ToolMessage(
                 content=(
@@ -955,7 +1009,7 @@ class GuardMiddleware(AgentMiddleware):
             pattern: str = str(rule.get("pattern", ""))
             if not pattern:
                 return False
-            compiled: "re.Pattern[str]" = re.compile(pattern)
+            compiled: re.Pattern[str] = re.compile(pattern)
             targets: list[str] = [str(item) for item in (rule.get("args") or [])]
             if not targets and rule.get("arg"):
                 targets = [str(rule.get("arg"))]
@@ -1127,5 +1181,5 @@ class GuardMiddleware(AgentMiddleware):
             # 安全判定与工具执行主流程，记录日志后继续其余 sink。
             try:
                 sink.log_event(event)
-            except Exception:  # noqa: BLE001 - 审计降级隔离
+            except Exception:
                 logger.exception("审计写入失败，已跳过该 sink: %s", type(sink).__name__)

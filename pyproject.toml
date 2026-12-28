@@ -22,7 +22,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==8.3.4"]
+dev = [
+    "pytest==8.3.4",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "coverage==7.18.1",
+]
 
 [tool.setuptools.packages.find]
 # 只打包两个 Python 包；tests/ experiments/ scripts/ docs/ backup/ data/ 不入库。
@@ -31,3 +36,28 @@ include = ["agent_toolguard*", "test_agent*"]
 [tool.setuptools.package-data]
 # 默认规则配置随包分发：源码安装与 wheel 安装均可通过 ConfigLoader() 直接加载。
 agent_toolguard = ["config/*.yaml"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+# 基线门禁：语法错误 / 未定义名字 / 未使用导入等高风险静态问题。
+# E402 忽略：tests/ experiments/ scripts/ 均以 `python tests/xxx.py` 直接运行，
+# 需要先 insert sys.path 再导入项目模块，import 不在文件顶部属有意设计。
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E402"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+follow_imports = "silent"
+
+[tool.coverage.run]
+source = ["agent_toolguard", "test_agent"]
+omit = ["test_agent/api_chat_model.py"]
+
+[tool.coverage.report]
+fail_under = 70
+skip_empty = true
+show_missing = true

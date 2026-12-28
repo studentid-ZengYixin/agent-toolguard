@@ -18,7 +18,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent_toolguard.detector.whitelist import (  # noqa: E402
+from agent_toolguard.detector.whitelist import (
     canonical_path,
     domain_in_whitelist,
     extract_url_host,

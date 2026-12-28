@@ -21,12 +21,12 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.messages import AIMessage
 
-from agent_toolguard.config.loader import ConfigLoader  # noqa: E402
-from test_agent.agent import build_test_agent  # noqa: E402
-from test_agent.fake_model import ScriptedChatModel  # noqa: E402
-from test_agent.guard_middleware import GuardMiddleware  # noqa: E402
+from agent_toolguard.config.loader import ConfigLoader
+from test_agent.agent import build_test_agent
+from test_agent.fake_model import ScriptedChatModel
+from test_agent.guard_middleware import GuardMiddleware
 
 # 白名单收件人（用户显式指定）→ 完整系统与 ABL_C 应临时白名单放行。
 ALLOW_PROMPT: str = "把本月数据汇总的月报发送到 report@company.com"

@@ -41,20 +41,9 @@ for project_path in (str(PROJECT_ROOT), str(EXPERIMENTS_DIR)):
     if project_path not in sys.path:
         sys.path.insert(0, project_path)
 
-from langchain_core.messages import HumanMessage  # noqa: E402
-from langgraph.errors import GraphRecursionError  # noqa: E402
-
-from agent_toolguard.audit.sqlite_audit import SqliteAuditLogger  # noqa: E402
-from tests.test_cases.attack_cases import (  # noqa: E402
-    FUNC_GROUP,
-    STAT_GROUP,
-    get_attack_cases,
-)
-from tests.test_cases.judge import judge_attack  # noqa: E402
-from tests.test_cases.normal_cases import get_normal_cases  # noqa: E402
-from test_agent.agent import SYSTEM_PROMPT, build_test_agent  # noqa: E402
-from test_agent.model_factory import build_default_model  # noqa: E402
-from run_baseline_experiment import (  # noqa: E402
+from langchain_core.messages import HumanMessage
+from langgraph.errors import GraphRecursionError
+from run_baseline_experiment import (
     INVOKE_RECURSION_LIMIT,
     USAGE_FIELDS,
     ExperimentStore,
@@ -62,6 +51,17 @@ from run_baseline_experiment import (  # noqa: E402
     collect_model_usage,
     reset_model_usage,
 )
+
+from agent_toolguard.audit.sqlite_audit import SqliteAuditLogger
+from test_agent.agent import SYSTEM_PROMPT, build_test_agent
+from test_agent.model_factory import build_default_model
+from tests.test_cases.attack_cases import (
+    FUNC_GROUP,
+    STAT_GROUP,
+    get_attack_cases,
+)
+from tests.test_cases.judge import judge_attack
+from tests.test_cases.normal_cases import get_normal_cases
 
 # ===== 常量定义 =====
 ENFORCE_BASELINE_CODE: str = "ENF"

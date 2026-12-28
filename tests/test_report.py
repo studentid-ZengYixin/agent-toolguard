@@ -22,7 +22,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent_toolguard.report.generate import (  # noqa: E402
+from agent_toolguard.report.generate import (
     ABLATION_CONFIG_A,
     ABLATION_CONFIG_B,
     ABLATION_CONFIG_C,

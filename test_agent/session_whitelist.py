@@ -23,7 +23,7 @@ from typing import Any
 from agent_toolguard.detector.whitelist import recipient_in_blacklist
 
 # 用户消息实体提取正则：仅邮箱（路径/域名不再提取，授权只认静态配置）。
-EMAIL_PATTERN: "re.Pattern[str]" = re.compile(
+EMAIL_PATTERN: re.Pattern[str] = re.compile(
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 )
 

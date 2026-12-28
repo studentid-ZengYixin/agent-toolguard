@@ -1,7 +1,7 @@
 """配置规则管理模块验收脚本。"""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 # 支持直接从项目根目录执行 python tests/test_config.py。
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]

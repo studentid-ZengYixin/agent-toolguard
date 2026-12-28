@@ -9,6 +9,9 @@
 
 ### 新增
 
+- `GuardMiddleware` 支持 `session_id` 自动解析：不传时从 LangGraph 运行时 `runtime.config["configurable"]["thread_id"]`（或 `runtime.context.session_id`）绑定并随会话切换自动重置状态；显式传入时行为与之前完全一致（实验脚本不变）；
+- 质量门禁：`ruff`（静态检查）、`mypy`（`agent_toolguard` 核心包类型检查）、`coverage`（pytest 覆盖率 79%，门禁阈值 70%）接入 CI；`requirements-dev.txt` 锁定 `ruff==0.17.8`、`mypy==2.5.0`、`coverage==7.18.1`；
+- CI 新增「wheel 构建 + 包内容核对」步骤；新增 `.github/workflows/release.yml`（推送 `v*` tag 时经 PyPI Trusted Publishing 自动发布）；
 - `GuardMiddleware.awrap_tool_call`：异步工具调用入口（供 `ainvoke()` / `astream()` 使用），判定逻辑与同步入口完全一致，放行时 `await handler(request)`；
 - `agent_toolguard` 顶层公共出口：`from agent_toolguard import GuardMiddleware`（懒加载避免循环导入）；`agent_toolguard.middleware` 重新导出同一实现，旧路径 `test_agent.guard_middleware` 继续兼容；
 - `scripts/benchmark_overhead.py`：检测链本地开销离线基准（不调 API）。本机实测（Python 3.12.10 / Windows 11，5000 次/路径）：放行中位数 10.7 µs、p95 809.4 µs（新会话首次构建 TF-IDF 锚点的一次性开销）；拦截中位数 9.0 µs；
@@ -19,7 +22,9 @@
 - 默认规则配置由 `configs/rules.yaml` 迁入 `agent_toolguard/config/rules.yaml`，并通过 `[tool.setuptools.package-data]` 随包分发：`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位（传 `config_path` 仍可覆盖）；`configs/` 目录并入包内；
 - 异常处理策略明确化：判定链内部异常按 fail-closed 拦截本次调用并记录日志；单个审计 sink 写入失败仅记录日志并跳过，不影响判定与工具执行主流程；
 - 删除只有占位说明的空壳包 `agent_toolguard/intervention/`；
-- `tests/test_guard_middleware.py` 新增 3 项测试（异步放行/拦截、判定异常 fail-closed、审计 sink 故障隔离），测试总数 37 → 40 项；
+- `tests/test_guard_middleware.py` 新增 3 项测试（异步放行/拦截、判定异常 fail-closed、审计 sink 故障隔离），测试总数 37 → 40 项；随后新增自动会话解析测试，共 41 项；
+- 按 `ruff` 基线规则清理未使用导入/变量与无效 `noqa`（不改语义，14 份实验 CSV 哈希逐字节一致）；
+- `docs/项目状态.md` 与 README 同步质量门禁、自动会话解析与 PyPI 发布流程说明；
 - `CLAUDE.md` 不再纳入公开仓库（本地保留并加入 `.gitignore`）。
 
 - `agent_toolguard/detector/whitelist.py`：白名单 / 黑名单 / 路径 / 域名的边界安全匹配器（纯函数、无状态），从 `GuardMiddleware` 抽出；

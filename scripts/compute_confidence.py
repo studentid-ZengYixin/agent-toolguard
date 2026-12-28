@@ -36,7 +36,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent_toolguard.report.generate import (  # noqa: E402
+from agent_toolguard.report.generate import (
     BASELINE_NAME_MAP,
     FALSE_POSITIVE_BASELINE_CODE,
     NORMAL_CATEGORY,

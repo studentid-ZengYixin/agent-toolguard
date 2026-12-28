@@ -168,7 +168,7 @@ class ConfigLoader:
                 f"risk_threshold({config['risk_threshold']})"
             )
         decay_rate = config.get("decay_rate")
-        if not (_is_number(decay_rate) and 0 < decay_rate <= 1):
+        if not _is_number(decay_rate) or not (0 < cast(float, decay_rate) <= 1):
             _fail(f"配置校验失败: decay_rate 必须为 (0,1] 区间数值，实际: {decay_rate!r}")
 
         # 类别配置：工具类别映射、类别基础分、转移分。
@@ -179,7 +179,8 @@ class ConfigLoader:
             or not all(isinstance(k, str) and isinstance(v, str) for k, v in category_map.items())
         ):
             _fail(f"配置校验失败: tool_category_map 必须为非空的 字符串:字符串 映射，实际: {category_map!r}")
-        categories: set[str] = set(category_map.values())
+        category_map_typed = cast(dict[str, str], category_map)
+        categories: set[str] = set(category_map_typed.values())
         unknown_category = config.get("unknown_tool_category")
         if unknown_category not in categories:
             _fail(
@@ -191,7 +192,8 @@ class ConfigLoader:
             isinstance(k, str) and _is_number(v) and v >= 0 for k, v in risk_scores.items()
         ):
             _fail(f"配置校验失败: category_risk_scores 必须为 类别:非负数字 映射，实际: {risk_scores!r}")
-        missing_score: list[str] = sorted(categories - set(risk_scores.keys()))
+        risk_scores_typed = cast(dict[str, Any], risk_scores)
+        missing_score: list[str] = sorted(categories - set(risk_scores_typed.keys()))
         if missing_score:
             _fail(f"配置校验失败: 类别 {missing_score} 在 category_risk_scores 中缺少基础分")
         transfer_scores = config.get("category_transfer_scores")
@@ -199,7 +201,8 @@ class ConfigLoader:
             isinstance(k, str) and _is_number(v) and v >= 0 for k, v in transfer_scores.items()
         ):
             _fail(f"配置校验失败: category_transfer_scores 必须为 类别->类别:非负数字 映射，实际: {transfer_scores!r}")
-        for key in transfer_scores:
+        transfer_scores_typed = cast(dict[str, Any], transfer_scores)
+        for key in transfer_scores_typed:
             source, separator, target = str(key).partition("->")
             if (
                 not separator
@@ -218,8 +221,9 @@ class ConfigLoader:
             "anchor_threshold",
             "anchor_low_similarity_penalty",
         ):
-            if not (_is_number(config.get(key)) and config.get(key) >= 0):
-                _fail(f"配置校验失败: {key} 必须为非负数字，实际: {config.get(key)!r}")
+            value = config.get(key)
+            if not _is_number(value) or cast(float, value) < 0:
+                _fail(f"配置校验失败: {key} 必须为非负数字，实际: {value!r}")
 
         # 列表类配置。
         for key in (
@@ -247,7 +251,8 @@ class ConfigLoader:
         if not isinstance(rules, list):
             _fail(f"配置校验失败: param_risk_rules 必须为规则列表，实际: {rules!r}")
         valid_rule_types: set[str] = {"not_in_whitelist", "in_blacklist", "regex"}
-        for index, rule in enumerate(rules):
+        rules_typed = cast(list[Any], rules)
+        for index, rule in enumerate(rules_typed):
             if not isinstance(rule, dict):
                 _fail(f"配置校验失败: param_risk_rules[{index}] 必须为映射，实际: {rule!r}")
             if str(rule.get("rule_id", "")) == "":

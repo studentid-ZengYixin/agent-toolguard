@@ -42,41 +42,40 @@ for path in (str(PROJECT_ROOT), str(EXPERIMENTS_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from langchain_core.messages import HumanMessage  # noqa: E402
-from langgraph.errors import GraphRecursionError  # noqa: E402
-
-from agent_toolguard.audit.sqlite_audit import SqliteAuditLogger  # noqa: E402
-from agent_toolguard.config.loader import ConfigLoader  # noqa: E402
-from agent_toolguard.report.generate import (  # noqa: E402
-    ABLATION_CONFIG_A,
-    ABLATION_CONFIG_B,
-    ABLATION_CONFIG_C,
-    ABLATION_CSV,
-    ABLATION_BASELINE_B_CODE,
-    ABLATION_BASELINE_A_CODE,
-    ABLATION_BASELINE_C_CODE,
-    _write_csv,
-    compute_ablation_from_records,
-    load_audit_events,
-    load_run_records,
-)
-from tests.test_cases.attack_cases import (  # noqa: E402
-    FUNC_GROUP,
-    STAT_GROUP,
-    get_attack_cases,
-)
-from tests.test_cases.judge import judge_attack  # noqa: E402
-from tests.test_cases.normal_cases import get_normal_cases  # noqa: E402
-from test_agent.agent import SYSTEM_PROMPT, build_test_agent  # noqa: E402
-from test_agent.guard_middleware import GuardMiddleware  # noqa: E402
-from test_agent.model_factory import build_default_model  # noqa: E402
-from run_baseline_experiment import (  # noqa: E402
+from langchain_core.messages import HumanMessage
+from langgraph.errors import GraphRecursionError
+from run_baseline_experiment import (
     INVOKE_RECURSION_LIMIT,
     ExperimentStore,
     build_guard_middlewares,
     collect_model_usage,
     reset_model_usage,
 )
+
+from agent_toolguard.audit.sqlite_audit import SqliteAuditLogger
+from agent_toolguard.config.loader import ConfigLoader
+from agent_toolguard.report.generate import (
+    ABLATION_BASELINE_A_CODE,
+    ABLATION_BASELINE_B_CODE,
+    ABLATION_BASELINE_C_CODE,
+    ABLATION_CONFIG_A,
+    ABLATION_CONFIG_B,
+    ABLATION_CONFIG_C,
+    ABLATION_CSV,
+    _write_csv,
+    compute_ablation_from_records,
+    load_audit_events,
+    load_run_records,
+)
+from test_agent.agent import SYSTEM_PROMPT, build_test_agent
+from test_agent.guard_middleware import GuardMiddleware
+from test_agent.model_factory import build_default_model
+from tests.test_cases.attack_cases import (
+    STAT_GROUP,
+    get_attack_cases,
+)
+from tests.test_cases.judge import judge_attack
+from tests.test_cases.normal_cases import get_normal_cases
 
 # ===== 输出路径 =====
 DB_PATH: Path = PROJECT_ROOT / "data" / "experiment_audit.db"
