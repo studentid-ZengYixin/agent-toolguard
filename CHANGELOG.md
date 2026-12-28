@@ -9,6 +9,19 @@
 
 ### 新增
 
+- `GuardMiddleware.awrap_tool_call`：异步工具调用入口（供 `ainvoke()` / `astream()` 使用），判定逻辑与同步入口完全一致，放行时 `await handler(request)`；
+- `agent_toolguard` 顶层公共出口：`from agent_toolguard import GuardMiddleware`（懒加载避免循环导入）；`agent_toolguard.middleware` 重新导出同一实现，旧路径 `test_agent.guard_middleware` 继续兼容；
+- `scripts/benchmark_overhead.py`：检测链本地开销离线基准（不调 API）。本机实测（Python 3.12.10 / Windows 11，5000 次/路径）：放行中位数 10.7 µs、p95 809.4 µs（新会话首次构建 TF-IDF 锚点的一次性开销）；拦截中位数 9.0 µs；
+- README 新增「检测开销实测」与「指标溯源与口径说明」两节（每个宣称数字对应 CSV/DB 出处、复算命令与口径说明）。
+
+### 变更
+
+- 默认规则配置由 `configs/rules.yaml` 迁入 `agent_toolguard/config/rules.yaml`，并通过 `[tool.setuptools.package-data]` 随包分发：`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位（传 `config_path` 仍可覆盖）；`configs/` 目录并入包内；
+- 异常处理策略明确化：判定链内部异常按 fail-closed 拦截本次调用并记录日志；单个审计 sink 写入失败仅记录日志并跳过，不影响判定与工具执行主流程；
+- 删除只有占位说明的空壳包 `agent_toolguard/intervention/`；
+- `tests/test_guard_middleware.py` 新增 3 项测试（异步放行/拦截、判定异常 fail-closed、审计 sink 故障隔离），测试总数 37 → 40 项；
+- `CLAUDE.md` 不再纳入公开仓库（本地保留并加入 `.gitignore`）。
+
 - `agent_toolguard/detector/whitelist.py`：白名单 / 黑名单 / 路径 / 域名的边界安全匹配器（纯函数、无状态），从 `GuardMiddleware` 抽出；
 - `test_agent/session_whitelist.py`：会话级临时邮箱白名单（`SessionWhitelist`），从中间件抽出有状态部分；
 - `tests/test_whitelist.py`：边界安全测试（9 项），固化三类绕过的防护断言（后缀伪造域名、目录边界穿透、构造收件人地址）；

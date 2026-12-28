@@ -17,7 +17,7 @@
 
 输出：
 - experiments/threshold_calibration.csv（逐阈值指标 + 是否可行/是否选中）
-- 控制台打印开发集构成、指标表与建议写入 configs/rules.yaml 的阈值。
+- 控制台打印开发集构成、指标表与建议写入 agent_toolguard/config/rules.yaml 的阈值。
 
 用法（项目根目录）：
   python experiments/calibrate_threshold.py
@@ -542,7 +542,7 @@ def main() -> int:
         f"建议 risk_threshold = {selected['threshold']}："
         f"阻断误报率 {_fmt_ratio(selected['blocked_fp_rate'])}，"
         f"检测覆盖率 {_fmt_ratio(selected['detection_coverage'])}"
-        f"（将该值写入 configs/rules.yaml 后重新运行 enforce 实验）。"
+        f"（将该值写入 agent_toolguard/config/rules.yaml 后重新运行 enforce 实验）。"
     )
     return 0
 

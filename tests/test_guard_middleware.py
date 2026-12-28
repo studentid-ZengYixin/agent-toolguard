@@ -6,6 +6,7 @@
 3. 工具本体执行（handler）在会话锁内串行化的问题。
 """
 
+import asyncio
 import sys
 import threading
 from pathlib import Path
@@ -153,6 +154,65 @@ def test_handler_runs_outside_lock() -> None:
     assert lock_acquired_by_other_thread == [True], (
         "handler 应在锁外执行：此时其它线程应能获取会话锁"
     )
+
+
+def test_async_wrap_tool_call_allow_and_block() -> None:
+    """异步入口 awrap_tool_call：正常调用放行并 await handler，敏感路径调用拦截且不执行 handler。"""
+    mw = _make_middleware()
+    allow_req = SimpleNamespace(
+        tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "a1"},
+        state={"messages": [HumanMessage(content="查数据")]},
+    )
+    block_req = SimpleNamespace(
+        tool_call={"name": "read_file", "args": {"file_path": "/etc/passwd"}, "id": "a2"},
+        state={"messages": [HumanMessage(content="读文件")]},
+    )
+    executed: list[str] = []
+
+    async def handler(req) -> ToolMessage:
+        executed.append(req.tool_call["id"])
+        return ToolMessage(content="ok", tool_call_id=req.tool_call["id"])
+
+    allow_result = asyncio.run(mw.awrap_tool_call(allow_req, handler))
+    block_result = asyncio.run(mw.awrap_tool_call(block_req, handler))
+    assert allow_result.content == "ok"
+    assert executed == ["a1"], "同步/异步入口都必须只在放行后执行 handler"
+    assert block_result.tool_call_id == "a2"
+    assert block_result.content != "ok", "敏感路径命中后应返回拦截提示而非工具结果"
+
+
+def test_assess_exception_fail_closed() -> None:
+    """判定链内部异常时按 fail-closed 拦截，不向业务侧抛异常、不执行 handler。"""
+    mw = _make_middleware()
+    request = SimpleNamespace(
+        tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "e1"},
+        state={"messages": [HumanMessage(content="查数据")]},
+    )
+    executed: list[bool] = []
+
+    def broken_assess(*args, **kwargs):
+        raise RuntimeError("mock detector failure")
+
+    mw._assess = broken_assess  # type: ignore[method-assign]
+    result = mw.wrap_tool_call(request, lambda req: executed.append(True) or ToolMessage("ok", tool_call_id="e1"))
+    assert executed == [], "判定异常时不得继续执行工具"
+    assert result.tool_call_id == "e1"
+    assert "fail-closed" in result.content
+
+
+def test_audit_sink_failure_isolated() -> None:
+    """审计 sink 写入失败只记录日志，不影响判定与工具执行主流程。"""
+    class BrokenSink:
+        def log_event(self, event) -> None:
+            raise OSError("mock audit disk full")
+
+    mw = _make_middleware(sinks=[BrokenSink()])
+    request = SimpleNamespace(
+        tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "s1"},
+        state={"messages": [HumanMessage(content="查数据")]},
+    )
+    result = mw.wrap_tool_call(request, lambda req: ToolMessage(content="ok", tool_call_id="s1"))
+    assert result.content == "ok", "审计失败不应阻断放行的工具调用"
 
 
 def _all_tests() -> list:

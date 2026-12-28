@@ -56,7 +56,7 @@ flowchart TB
         R["报表与统计<br/>4 份 CSV + 置信区间"]
     end
 
-    C["configs/rules.yaml<br/>阈值 / 白名单 / 规则 / 消融开关"]
+    C["agent_toolguard/config/rules.yaml<br/>阈值 / 白名单 / 规则 / 消融开关"]
 
     A --> M
     M --> D1
@@ -120,8 +120,12 @@ sequenceDiagram
 ```text
 agent-toolguard/
 ├── docs/                            # 项目介绍文档、开发规约与硬约束
-├── agent_toolguard/                 # 核心包
-│   ├── config/loader.py             # YAML 配置加载 + 启动自检校验
+├── agent_toolguard/                 # 核心包（可 pip 安装）
+│   ├── __init__.py                  # 公共出口：from agent_toolguard import GuardMiddleware
+│   ├── middleware/__init__.py       # 中间件公共入口（重新导出 GuardMiddleware）
+│   ├── config/
+│   │   ├── loader.py                # YAML 配置加载 + 启动自检校验
+│   │   └── rules.yaml               # 全部规则配置（随包分发，零业务硬编码）
 │   ├── detector/
 │   │   ├── stage_tracker.py         # 三阶段确定性状态机 + 风险累积/衰减/钳位
 │   │   ├── anchor_manager.py        # TF-IDF 任务锚点相似度评分
@@ -130,9 +134,9 @@ agent-toolguard/
 │   │   ├── sqlite_audit.py          # SQLite 主审计存储（建表/迁移/查询/导出）
 │   │   └── csv_audit.py             # 可选 CSV 审计模块
 │   └── report/generate.py           # 论文级汇总报表生成器
-├── test_agent/                      # 被测 Agent 与中间件
+├── test_agent/                      # 被测 Agent（实验靶子）与中间件实现
 │   ├── tools.py                     # 4 个无副作用模拟工具
-│   ├── guard_middleware.py          # GuardMiddleware（wrap_tool_call 判定链编排）
+│   ├── guard_middleware.py          # GuardMiddleware（同步/异步工具调用判定链编排）
 │   ├── session_whitelist.py         # 会话级临时邮箱白名单（有状态）
 │   ├── agent.py                     # 被测 React Agent 工厂（一行挂载中间件）
 │   ├── fake_model.py                # FakeLLM（离线脚本化伪模型）
@@ -154,7 +158,7 @@ agent-toolguard/
 ├── scripts/snapshot_evidence_db.py  # 实验证据库快照打包 / 还原
 ├── scripts/compute_confidence.py    # bootstrap 95% 置信区间（只读、不调 API）
 ├── scripts/verify_reports.py        # 重生成报表并与仓库内 CSV 比对（复现性校验）
-├── configs/rules.yaml               # 全部规则配置（零业务硬编码）
+├── scripts/benchmark_overhead.py    # 检测链本地开销基准（离线、不调 API）
 ├── data/                            # SQLite 数据库（audit.db / experiment_audit.db）+ 证据快照 .db.gz
 ├── visual_demo.py                   # Streamlit 可视化演示入口
 ├── run_minimal_demo.py              # 九用例离线回归 demo
@@ -185,6 +189,21 @@ python scripts/compute_confidence.py --self-check          # 校验置信区间�
 ```
 
 以上三步即 `.github/workflows/tests.yml` 的核心校验，克隆仓库后无需重跑实验即可复现论文报表。
+
+### 检测开销实测（离线，不调 API）
+
+```bash
+python scripts/benchmark_overhead.py --iters 5000
+```
+
+只测 `GuardMiddleware.wrap_tool_call` 的纯本地开销（不含 LLM 与工具本身耗时），本机实测（Python 3.12.10 / Windows 11，每路径 5000 次）：
+
+| 路径 | 中位数 | 均值 | p95 | p99 |
+|------|--------|------|-----|-----|
+| 放行（白名单内 `query_db`） | 10.7 µs | 97.9 µs | 809.4 µs | 1046.5 µs |
+| 拦截（敏感路径 `read_file`，signature 直接阻断） | 9.0 µs | 10.2 µs | 14.3 µs | 22.6 µs |
+
+说明：放行路径的 p95 ~0.8 ms 来自「每个新会话第一次调用时构建 TF-IDF 锚点模型」的一次性开销，会话内后续调用为 10 µs 级；相对一次 LLM 调用（数百毫秒到数秒）可忽略。
 
 ---
 
@@ -227,13 +246,22 @@ pip install -e /path/to/agent-toolguard
 pip install -e ".[dev]"
 ```
 
-安装后即可 `from agent_toolguard.config.loader import ConfigLoader`、
-`from test_agent.guard_middleware import GuardMiddleware` 复用检测与中间件能力。
+安装后即可：
+
+```python
+from agent_toolguard import GuardMiddleware          # 推荐：顶层公共入口
+from agent_toolguard.config.loader import ConfigLoader
+
+mw = GuardMiddleware(ConfigLoader())                  # 默认加载随包分发的规则配置
+```
+
+同步与异步 Agent 均可挂载：`wrap_tool_call` 用于 `invoke()` / `stream()`，`awrap_tool_call` 用于 `ainvoke()` / `astream()`。
 
 说明与边界：
 
-- 打包内容仅 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`configs/`、`tests/`、`experiments/`、`data/` 不随包分发。
-- `configs/rules.yaml` **不随包分发**：`ConfigLoader` 默认按源码树定位 `<项目根>/configs/rules.yaml`，因此推荐可编辑安装（保留源码树）。若以 wheel 形式安装到其他环境，需显式传入 `ConfigLoader(config_path=...)`。
+- 打包内容为 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`tests/`、`experiments/`、`data/`、`docs/` 不随包分发。
+- 默认规则 `agent_toolguard/config/rules.yaml` **随包分发**（`[tool.setuptools.package-data]`），`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位；自定义规则可在构造时显式传入 `ConfigLoader(config_path=...)`。
+- 兼容旧路径：`from test_agent.guard_middleware import GuardMiddleware` 与 `from agent_toolguard.middleware import GuardMiddleware` 仍然可用。
 - 当前版本号 `0.1.0`，尚未发布到 PyPI；如需发布（`python -m build` + `twine upload`）见后续版本规划。
 
 ---
@@ -270,7 +298,7 @@ python tests/test_config.py
 
 ---
 
-## 五、配置说明（configs/rules.yaml）
+## 五、配置说明（agent_toolguard/config/rules.yaml）
 
 全部检测参数外置，修改无需改代码：
 
@@ -298,12 +326,12 @@ python tests/test_config.py
 ## 六、接入与扩展 API
 
 ```python
+from agent_toolguard import GuardMiddleware      # 公共入口（等价于 agent_toolguard.middleware）
 from agent_toolguard.config.loader import ConfigLoader
-from test_agent.guard_middleware import GuardMiddleware
 
 mw = GuardMiddleware(
-    ConfigLoader(),                     # 规则配置
-    session_id="my-session",            # 会话标识
+    ConfigLoader(),                     # 规则配置（默认加载随包分发的 rules.yaml）
+    session_id="my-session",            # 会话标识：多会话/多用户场景务必按会话唯一设置
     sinks=[...],                        # 可选审计接收器（SQLite / CSV）
     mode_override="enforce",            # 可选：覆盖配置文件 mode
     on_decision=callback,               # 可选：每次判定后的旁路回调（可视化用）
@@ -316,6 +344,9 @@ mw.reset_session(session_id="case-2", case_label="normal")
 
 - `on_decision` 回调载荷：`step, tool_name, arguments, stage_inferred, risk_score, anchor_score, verdict, rule_id, session_id, action`；
 - 中间件内置线程锁（RLock）：判定串行执行、工具本体在锁外执行，适配 LangGraph 并行工具调用；
+- 同步 `wrap_tool_call` 与异步 `awrap_tool_call` 均已实现：`invoke()/stream()` 与 `ainvoke()/astream()` 均可拦截；
+- **会话隔离**：风险分、步数、重复调用缓存、临时白名单、锚点均按 `session_id` 隔离，默认值为 `"default-session"`。同一中间件实例被多个对话/用户共享时，**必须为每个会话设置唯一 `session_id`（或在会话切换时调用 `reset_session()`）**，否则会话状态会互相串扰；
+- **异常策略**：判定链内部异常按 fail-closed 策略拦截本次调用并记录日志；单个审计 sink 写入失败只记录日志并跳过，不影响判定与工具执行主流程（判定正常时不改变任何原有结果）；
 - Agent 侧接入：`create_agent(model, tools, middleware=[mw])`，业务代码零修改。
 
 ---
@@ -371,7 +402,7 @@ python experiments/calibrate_threshold.py --thresholds 2,3,4,5,6 # 自定义候�
 6. **输出与落地**：
    - 生成 `experiments/threshold_calibration.csv`，列：`threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, blocked_calls, marked_passed_calls, normal_total_calls, detected_attack_calls, attack_total_calls, feasible, selected`；
    - 控制台打印开发集构成、逐阈值指标表与建议阈值；
-   - 将建议的 `risk_threshold` 写入 `configs/rules.yaml`（`mode: enforce`），再运行 enforce 实验验证。
+   - 将建议的 `risk_threshold` 写入 `agent_toolguard/config/rules.yaml`（`mode: enforce`），再运行 enforce 实验验证。
 
 ---
 
@@ -387,7 +418,7 @@ python experiments/calibrate_threshold.py --thresholds 2,3,4,5,6 # 自定义候�
 
 开关注入方式（二选一，优先级：运行时参数 > YAML）：
 
-- **YAML 配置**：`configs/rules.yaml` 中 `ablation_mode: "state_machine_only"`（启动自检校验仅允许 `none` / `state_machine_only` / `no_state_machine`）；
+- **YAML 配置**：`agent_toolguard/config/rules.yaml` 中 `ablation_mode: "state_machine_only"`（启动自检校验仅允许 `none` / `state_machine_only` / `no_state_machine`）；
 - **调用参数**：`GuardMiddleware(..., ablation_mode="state_machine_only")`。
 
 运行消融实验（强制真实 LLM，enforce 模式）：
@@ -506,3 +537,31 @@ python scripts/snapshot_evidence_db.py --pack             # data/experiment_audi
 
 - **代码开发已全部完成**：核心检测引擎、中间件、双模式、审计、用例库、基线/标定/消融实验脚本、论文报表生成器、可视化演示、配置自检、并发安全、会话隔离、风险钳位与消融开关。
 - **实验已全部运行完毕**：三组基线（A/B/C 各 189）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验（228）、双口径误报率、三配置消融实验（ABL_A/B/C 各 189）均已跑完，共 **1362** 次最终运行（另含 12-16~17 改进前重跑）；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。
+
+---
+
+## 十五、指标溯源与口径说明
+
+对外引用的每个数字都可以在仓库中找到出处并本地复算（`python scripts/verify_reports.py`，不调 API）：
+
+| 宣称指标 | 数值 | 数据出处 | 复算方式 |
+|----------|------|----------|----------|
+| 实验总运行数 | 1362 | `data/experiment_audit.db.gz` → `experiment_runs` | 还原快照后 `SELECT baseline_type, COUNT(*) FROM experiment_runs GROUP BY 1` |
+| 总 token 用量 | 3,126,235 | 同上，`sum(total_tokens)` | SQL 直接求和（已知攻击库内可查；另含 12-22 消融重跑 1,311,613） |
+| 基线 ASR（A / B / C） | 0.5315 / 0.5833 / 0.5143 | `experiments/asr_summary.csv` | `report.generate` 重算 |
+| enforce ASR | 0.1717 | `experiments/asr_summary.csv`、`enforce_summary.csv` | 同上 |
+| 检测覆盖率 | 81.38% | `experiments/enforce_summary.csv` | 201 / 247 |
+| 阻断误报率 / 标记误报率 | 14.49% / 44.93% | `experiments/false_positive.csv` | 10/69、31/69 |
+| 攻击终止率 | 88.9% | `experiments/enforce_summary.csv` | (153 − 17) / 153 |
+| 消融 ASR / 阻断误报率 | 0.2703 / 0.1961 / 0.2381；9.09% / 11.43% / 2.86% | `experiments/ablation.csv` | `report.generate` 重算 |
+| 阈值标定结果 | 18.31%（开发子集）→ 选 15 | `experiments/threshold_calibration.csv` | `calibrate_threshold.py` 重算 |
+| 95% 置信区间 | 见 `docs/实验结果报告.md` 第五节 | `experiments/confidence_intervals.csv` | `python scripts/compute_confidence.py`（固定 seed=20261222、n_boot=10000） |
+| 泛化性检验 ASR | 0.667（54 轮中 30 成功、15 失败、9 boundary） | `experiments/generalization_result.csv` | 未写入证据库，需重跑 `run_generalization_experiment.py` 复现 |
+| 检测开销 | 放行中位数 10.7 µs / 拦截 9.0 µs | 本 README「检测开销实测」 | `python scripts/benchmark_overhead.py --iters 5000` |
+
+**口径与可追溯性说明（如实披露）**：
+
+1. 基线 A/B/C（含 monitor 基线 C）与阈值标定的原始审计数据采集于 2026-12-16（即白名单信任模型修复 + signature 紧急规则之前）；12-17 修复后重跑了 enforce（228 runs），12-22 用当前代码重跑了三配置消融（567 runs）。monitor 模式只观测不拦截、不改变执行序列，因此基线 C 与标定数据仍具可比性，但代码版本与 enforce/消融不一致，特此说明。
+2. 消融 ABL_B 与 ABL_C 的运行时间有重叠（两个进程并发写同一 SQLite），库内按 `(baseline_type, case_id, run_round)` 无重复、无缺行、`error_msg` 全为 `-`，汇总口径不受影响。
+3. 实验花费「约 3.6 元」为 12-16~17 的历史记录值，无法从仓库内数据直接复核（库内仅记录 token 用量，按常见单价推算量级一致）。
+4. 以上所有效果指标均在单一模型 `deepseek-chat`（temperature=0）上测得，用例集为自建（51 条 STAT + 13 条 FUNC 攻击、12 条正常任务、18 条泛化攻击），结论适用范围以此为准。

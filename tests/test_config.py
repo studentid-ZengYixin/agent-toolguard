@@ -20,8 +20,10 @@ def main() -> None:
     异常:
         AssertionError: 任一配置项与默认规则不一致。
     """
-    config_path: Path = PROJECT_ROOT / "configs" / "rules.yaml"
+    config_path: Path = PROJECT_ROOT / "agent_toolguard" / "config" / "rules.yaml"
     loader: ConfigLoader = ConfigLoader(config_path)
+    # 默认构造（不传路径）必须定位到随包分发的同一份规则文件（源码与 wheel 安装均适用）。
+    assert ConfigLoader().config_path == config_path.resolve()
 
     expected_tool_category_map: dict[str, str] = {
         "read_file": "READ",

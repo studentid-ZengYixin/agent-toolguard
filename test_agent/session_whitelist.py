@@ -2,7 +2,7 @@
 
 职责边界：只管「用户在本次任务中显式指定的收件人邮箱」这一类会话内授权，
 以及去重刷新所需的最近用户消息记录。不负责：
-- 静态配置白名单（工具 / 路径 / 域名，由 configs/rules.yaml 提供，
+- 静态配置白名单（工具 / 路径 / 域名，由 agent_toolguard/config/rules.yaml 提供，
   匹配逻辑见 agent_toolguard.detector.whitelist）；
 - 锚点更新（属检测语义，留在中间件）；
 - 风险评分与判定（留在中间件与状态机）。

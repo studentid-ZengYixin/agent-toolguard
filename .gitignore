@@ -35,3 +35,6 @@ backup/
 .vscode/
 .idea/
 .DS_Store
+
+# 本地开发辅助说明（不随公开仓库分发）
+CLAUDE.md

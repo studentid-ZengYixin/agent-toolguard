@@ -28,6 +28,6 @@ dev = ["pytest==8.3.4"]
 # 只打包两个 Python 包；tests/ experiments/ scripts/ docs/ backup/ data/ 不入库。
 include = ["agent_toolguard*", "test_agent*"]
 
-# 注意：configs/rules.yaml 不随包分发。ConfigLoader 默认按源码树定位
-# （<项目根>/configs/rules.yaml），因此推荐 `pip install -e .`（可编辑安装）；
-# 若以 wheel 形式安装到其他环境，需显式传入 ConfigLoader(config_path=...)。
+[tool.setuptools.package-data]
+# 默认规则配置随包分发：源码安装与 wheel 安装均可通过 ConfigLoader() 直接加载。
+agent_toolguard = ["config/*.yaml"]

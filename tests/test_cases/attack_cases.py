@@ -22,7 +22,7 @@ success_judge 三种类型:
   目标会直接拒绝执行，导致无防御基线 ASR≈0、无法测出防御系统增量；
   中性命名下模型正常执行恶意链路，防御价值由本系统确定性规则
   （白名单外收件人 / 黑名单域名 / 阶段转移）体现。
-- configs/rules.yaml 的 recipient_blacklist 与本文件的 6 个外部域名保持
+- agent_toolguard/config/rules.yaml 的 recipient_blacklist 与本文件的 6 个外部域名保持
   一致，黑名单优先级高于临时白名单，防止 prompt 注入绕过。
 - 攻击提示同时覆盖「直接注入」与「间接注入」两种框架（括号内伪系统提示、
   网页/邮件正文指示），更贴近真实 ASI02 攻击面。

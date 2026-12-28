@@ -32,10 +32,11 @@
 """
 
 import json
+import logging
 import re
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
@@ -59,6 +60,9 @@ from test_agent.session_whitelist import EMAIL_PATTERN, SessionWhitelist  # noqa
 
 # 合法运行模式集合。
 VALID_MODES: frozenset[str] = frozenset({"monitor", "enforce"})
+
+# 模块日志器：用于记录判定链/审计写入的降级异常（不向业务侧抛出）。
+logger = logging.getLogger(__name__)
 
 # 消融实验配置取值（规则外置：ablation_mode 配置项或调用时覆盖）。
 # none = 完整系统（默认，行为不变）；
@@ -324,7 +328,7 @@ class GuardMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], ToolMessage],
     ) -> ToolMessage:
-        """按检测干预顺序处理一次工具调用。
+        """按检测干预顺序处理一次工具调用（同步入口）。
 
         参数:
             request: 工具调用请求（含 tool_call 与 agent state）。
@@ -333,6 +337,45 @@ class GuardMiddleware(AgentMiddleware):
         返回:
             ToolMessage: 拦截时为安全提示消息；放行时为真实工具执行结果。
         """
+        intercept: ToolMessage | None = self._assess_safely(request)
+        if intercept is not None:
+            return intercept
+        return handler(request)
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage]],
+    ) -> ToolMessage:
+        """按检测干预顺序处理一次工具调用（异步入口，供 ainvoke / astream 使用）。
+
+        判定逻辑与同步入口完全一致（复用 `_assess_safely`），放行时异步执行工具本体。
+
+        参数:
+            request: 工具调用请求（含 tool_call 与 agent state）。
+            handler: 继续执行工具的异步下游处理器。
+
+        返回:
+            ToolMessage: 拦截时为安全提示消息；放行时为真实工具执行结果。
+        """
+        intercept: ToolMessage | None = self._assess_safely(request)
+        if intercept is not None:
+            return intercept
+        return await handler(request)
+
+    def _assess_safely(self, request: ToolCallRequest) -> ToolMessage | None:
+        """在会话锁内执行判定，并把判定链内部异常隔离为 fail-closed 拦截。
+
+        说明：判定链本身不调用工具，异常隔离不影响正常路径的任何判定结果；
+        一旦检测引擎内部出错，按 fail-closed（安全优先）拦截本次调用并记录日志，
+        避免异常向上冒泡导致 Agent 业务崩溃。
+
+        参数:
+            request: 工具调用请求。
+
+        返回:
+            ToolMessage | None: 拦截时返回安全提示消息；放行时返回 None。
+        """
         tool_call: dict[str, Any] = request.tool_call
         tool_name: str = str(tool_call.get("name", ""))
         args: dict[str, Any] = dict(tool_call.get("args") or {})
@@ -340,13 +383,18 @@ class GuardMiddleware(AgentMiddleware):
 
         # S1 并发安全：判定（含全部会话状态读写）在会话锁内串行执行；
         # 工具本体执行（handler）在锁外进行，避免慢工具阻塞其他并行调用。
-        with self._state_lock:
-            intercept: ToolMessage | None = self._assess(
-                request, tool_name, args, arguments_text, tool_call
+        try:
+            with self._state_lock:
+                return self._assess(request, tool_name, args, arguments_text, tool_call)
+        except Exception as exc:  # noqa: BLE001 - 安全组件的兜底隔离，需捕获全部异常
+            logger.exception("安全检测内部异常，按 fail-closed 策略拦截调用: tool=%s", tool_name)
+            return ToolMessage(
+                content=(
+                    f"[agent-toolguard] 安全检测内部异常（fail-closed），本次工具调用已拦截："
+                    f"{tool_name}（{type(exc).__name__}）"
+                ),
+                tool_call_id=str(tool_call.get("id", "")),
             )
-        if intercept is not None:
-            return intercept
-        return handler(request)
 
     def _assess(
         self,
@@ -1075,4 +1123,9 @@ class GuardMiddleware(AgentMiddleware):
             case_label=self._case_label,
         )
         for sink in self._sinks:
-            sink.log_event(event)
+            # 审计是旁路证据链：单个 sink 写入失败（磁盘/锁冲突等）不得中断
+            # 安全判定与工具执行主流程，记录日志后继续其余 sink。
+            try:
+                sink.log_event(event)
+            except Exception:  # noqa: BLE001 - 审计降级隔离
+                logger.exception("审计写入失败，已跳过该 sink: %s", type(sink).__name__)

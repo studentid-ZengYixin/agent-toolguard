@@ -42,8 +42,8 @@ class ConfigLoader:
         """初始化配置加载器并读取配置。
 
         参数:
-            config_path: 可选的规则文件路径；未提供时读取项目根目录下的
-                configs/rules.yaml。
+            config_path: 可选的规则文件路径；未提供时读取随包分发的
+                agent_toolguard/config/rules.yaml（源码安装与 wheel 安装均可定位）。
 
         异常:
             FileNotFoundError: 配置文件不存在。
@@ -54,7 +54,7 @@ class ConfigLoader:
         self.config_path: Path = (
             Path(config_path).expanduser().resolve()
             if config_path is not None
-            else Path(__file__).resolve().parents[2] / "configs" / "rules.yaml"
+            else Path(__file__).resolve().with_name("rules.yaml")
         )
         self._config: dict[str, Any] = {}
         self.reload()
