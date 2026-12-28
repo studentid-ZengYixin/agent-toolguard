@@ -4,7 +4,7 @@ name: release
 # 采用 PyPI Trusted Publishing（OIDC），无需在仓库保存 API Token：
 #   1. 首次发布（项目尚未创建）：在 PyPI 账户 → Your projects → Publishing
 #      → Add a new pending publisher（Pending Trusted Publisher）填写：
-#      PyPI Project Name: agent-toolguard
+#      PyPI Project Name: agent-toolguard-runtime
 #      Owner: studentid-ZengYixin / Repository name: agent-toolguard
 #      Workflow name: release.yml / Environment name: pypi
 #   2. 在 GitHub 仓库 Settings → Environments 新建名为 pypi 的环境（可选加保护规则）

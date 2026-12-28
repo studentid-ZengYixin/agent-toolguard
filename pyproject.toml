@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-toolguard"
+name = "agent-toolguard-runtime"
 version = "0.1.0"
 description = "面向 LLM Agent 工具调用链的运行时检测与干预系统（状态机风险累积 + 锚点评分 + 白名单 + 审计）"
 readme = "README.md"
@@ -43,7 +43,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 可视化演示面板（visual_demo.py）依赖，按需安装：pip install "agent-toolguard[demo]"
+# 可视化演示面板（visual_demo.py）依赖，按需安装：pip install "agent-toolguard-runtime[demo]"
 demo = [
     "streamlit>=1.68.0,<2.0.0",
     "altair>=6.4.0,<7.0.0",
