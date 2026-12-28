@@ -535,7 +535,7 @@ python scripts/compute_confidence.py --self-check   # 校验与 asr_summary.csv 
 
 `data/*.db` 被 `.gitignore` 忽略，但实验库是论文全部指标的原始证据
 （`experiment_runs` 1362 行 / `experiment_tool_calls` 2035 行 / `audit_log` 1855 行）。
-因此仓库内附带压缩快照 `data/experiment_audit.db.gz`（约 128 KB），克隆后即可复现四份报表：
+因此仓库内附带压缩快照 `data/experiment_audit.db.gz`（约 135 KB），克隆后即可复现四份报表：
 
 ```bash
 python scripts/snapshot_evidence_db.py --restore          # 还原到 data/experiment_audit.db（已存在则拒绝）

@@ -53,8 +53,6 @@ dev = [
     "ruff==0.17.8",
     "mypy==2.5.0",
     "coverage==7.18.1",
-    "streamlit==1.68.0",
-    "altair==6.4.0",
 ]
 
 [project.urls]

@@ -3,7 +3,7 @@
 本文件记录 agent-toolguard 的版本演进。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 当前版本 `0.1.0`（见 `pyproject.toml`），尚未发布到 PyPI，仅支持本地可编辑安装（`pip install -e .`）。
+> 当前版本 `0.1.0`（见 `pyproject.toml`），尚未发布到 PyPI，支持本地可编辑安装（`pip install -e .`）与 wheel 构建安装。
 
 ## [未发布]
 
@@ -20,6 +20,7 @@
 ### 变更
 
 - **发布前整理（2026-12-28）**：`pyproject.toml` 运行时依赖改为兼容范围（`>=实测版本,<下一主版本`），`streamlit` / `altair` 移入可选 `demo` extra（`pip install "agent-toolguard[demo]"`）；补齐作者、关键词、`Development Status :: 3 - Alpha` 等 PyPI 元数据与项目链接；新增 `SECURITY.md`（支持版本、漏洞报告方式、威胁模型、不在防护范围内的场景、已知局限与安全使用建议）；README 补充 wheel 构建/安装与依赖策略说明；
+- **发布后细化（2026-12-28）**：`report.generate` 的 FUNC_GROUP 编号新增包内回退常量（wheel 安装不含 `tests/` 时报表口径不再退化，补 1 项测试，测试总数 42）；CI 在 wheel 内容核对后新增「脱离源码目录安装冒烟」步骤；`dev` extra 不再携带 Streamlit/Altair 演示依赖（仅保留质量门禁工具）；同步文档中的测试数量与快照体积；
 - **实验统一口径重跑（2026-12-28）**：用当前代码串行重跑基线 C（monitor，189 runs，ASR 0.5495）与三配置消融（ABL_A/B/C 各 189 runs：ASR 0.2500 / 0.2095 / 0.2407，阻断误报率 10.96% / 13.43% / 1.45%），并基于新基线 C 重扫阈值标定（平台 13~30 覆盖 96.00%；脚本建议 13，部署保持 15）；同步更新 4 份汇总 CSV、`confidence_intervals.csv`、证据库快照与全部文档数字（库内合计 1362 runs / 3,162,764 tokens）；enforce 数据（2026-12-17）判定逻辑未变，未重跑；
 - 默认规则配置由 `configs/rules.yaml` 迁入 `agent_toolguard/config/rules.yaml`，并通过 `[tool.setuptools.package-data]` 随包分发：`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位（传 `config_path` 仍可覆盖）；`configs/` 目录并入包内；
 - 异常处理策略明确化：判定链内部异常按 fail-closed 拦截本次调用并记录日志；单个审计 sink 写入失败仅记录日志并跳过，不影响判定与工具执行主流程；

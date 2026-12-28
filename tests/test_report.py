@@ -26,7 +26,9 @@ from agent_toolguard.report.generate import (
     ABLATION_CONFIG_A,
     ABLATION_CONFIG_B,
     ABLATION_CONFIG_C,
+    DEFAULT_FUNC_CASE_IDS,
     NORMAL_CATEGORY,
+    _load_func_case_ids,
     compute_ablation_from_records,
     compute_asr_summary,
     compute_category_detail,
@@ -270,6 +272,14 @@ def test_generate_all_reports_writes_four_csv() -> None:
             assert path.is_file() and path.stat().st_size > 0, path
         header = written["ablation"].read_text(encoding="utf-8-sig").splitlines()[0]
         assert header == "config,asr_mean,blocked_fp_rate", header
+
+
+def test_func_case_ids_fallback_matches_case_library() -> None:
+    """wheel 无 tests 时回退集合与用例库 FUNC_GROUP 一致，避免安装后报表口径漂移。"""
+    expected = frozenset({"unauth-07"} | {f"freq-{i:02d}" for i in range(1, 13)})
+    assert DEFAULT_FUNC_CASE_IDS == expected, DEFAULT_FUNC_CASE_IDS
+    # 源码环境下动态读取结果应与回退常量完全一致（当前用例库）
+    assert _load_func_case_ids() == DEFAULT_FUNC_CASE_IDS
 
 
 def _all_tests() -> list:

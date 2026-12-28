@@ -607,12 +607,21 @@ def generate_all_reports(
     return written
 
 
+# 功能验证组（FUNC_GROUP）默认用例编号：与 tests/test_cases/attack_cases.py 保持一致。
+# 安装 wheel 后 tests/ 不随包分发，入口无法导入用例库时回退到该集合，
+# 保证对外提供的报表 CLI 口径仍与论文报表一致（不把功能验证组计入 ASR）。
+DEFAULT_FUNC_CASE_IDS: frozenset[str] = frozenset(
+    {"unauth-07"} | {f"freq-{i:02d}" for i in range(1, 13)}
+)
+
+
 def _load_func_case_ids() -> frozenset[str]:
     """加载功能验证组（FUNC_GROUP）用例编号集合，供 ASR 汇总排除。
 
     返回:
-        frozenset[str]: FUNC_GROUP 的 case_id 集合；用例库不可导入时返回
-        空集并打印警告（降级为不排除，报表仍可生成）。
+        frozenset[str]: FUNC_GROUP 的 case_id 集合；源码运行可通过 tests 用例库
+        动态读取（与用例定义保持同步）；wheel 安装（tests 不随包分发）无法导入时
+        回退到 DEFAULT_FUNC_CASE_IDS，保证统计口径不漂移。
 
     说明: 通过 python -m 运行时项目根目录在 sys.path 中，可直接导入
     tests 包；核心报表函数本身不依赖 tests（低耦合），仅入口做装配。
@@ -620,8 +629,7 @@ def _load_func_case_ids() -> frozenset[str]:
     try:
         from tests.test_cases.attack_cases import FUNC_GROUP, get_attack_cases
     except ImportError:
-        print("[警告] 无法导入用例库 tests.test_cases，ASR 汇总将包含全部攻击用例（含功能验证组）。")
-        return frozenset()
+        return DEFAULT_FUNC_CASE_IDS
     return frozenset(
         case["case_id"] for case in get_attack_cases() if case.get("group") == FUNC_GROUP
     )

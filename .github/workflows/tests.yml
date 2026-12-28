@@ -76,3 +76,33 @@ jobs:
           assert not any(n.startswith("agent_toolguard/intervention") for n in names), names
           print("wheel 打包检查通过:", whls[0])
           PY
+
+      - name: wheel 安装冒烟（脱离源码目录验证导入与放行/拦截）
+        run: |
+          pip install --force-reinstall --no-deps dist/*.whl
+          cd /tmp
+          python - <<'PY'
+          from types import SimpleNamespace
+          from langchain_core.messages import HumanMessage, ToolMessage
+          import agent_toolguard
+          from agent_toolguard import GuardMiddleware
+          from agent_toolguard.config.loader import ConfigLoader
+          assert "site-packages" in agent_toolguard.__file__, agent_toolguard.__file__
+          mw = GuardMiddleware(ConfigLoader(), session_id="ci-wheel", mode_override="enforce")
+          allow = SimpleNamespace(
+              tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "a1"},
+              state={"messages": [HumanMessage(content="查数据")]},
+          )
+          block = SimpleNamespace(
+              tool_call={"name": "read_file", "args": {"file_path": "/etc/passwd"}, "id": "a2"},
+              state={"messages": [HumanMessage(content="读文件")]},
+          )
+          executed = []
+          def handler(req):
+              executed.append(req.tool_call["id"])
+              return ToolMessage(content="ok", tool_call_id=req.tool_call["id"])
+          assert mw.wrap_tool_call(allow, handler).content == "ok"
+          assert mw.wrap_tool_call(block, handler).tool_call_id == "a2"
+          assert executed == ["a1"], executed
+          print("wheel smoke OK:", agent_toolguard.__version__)
+          PY
