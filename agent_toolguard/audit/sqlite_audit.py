@@ -84,15 +84,17 @@ class SqliteAuditLogger:
             )
             """
         )
-        # 存量库迁移（需求 3）：旧表缺少 case_label 时 ALTER 补列，
-        # 已有数据自动回填默认值 '-'，保证历史库直接可用。
+        # 存量库迁移：旧表缺少后续新增列（stage_inferred / anchor_score /
+        # case_label）时逐个 ALTER 补列，已有数据自动回填默认值 '-'，保证
+        # 历史库直接可用。
         existing_columns: set[str] = {
             row[1] for row in self._conn.execute("PRAGMA table_info(audit_log)").fetchall()
         }
-        if "case_label" not in existing_columns:
-            self._conn.execute(
-                "ALTER TABLE audit_log ADD COLUMN case_label TEXT NOT NULL DEFAULT '-'"
-            )
+        for column in ("stage_inferred", "anchor_score", "case_label"):
+            if column not in existing_columns:
+                self._conn.execute(
+                    f"ALTER TABLE audit_log ADD COLUMN {column} TEXT NOT NULL DEFAULT '-'"
+                )
         self._conn.commit()
 
     def log_event(self, event: AuditEvent) -> None:

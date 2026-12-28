@@ -41,8 +41,9 @@ jobs:
           python tests/test_ablation_modes.py
           python tests/test_confidence.py
           python tests/test_whitelist.py
+          python tests/test_sqlite_audit.py
 
-      - name: 测试覆盖率门禁（pytest + coverage，阈值 70%）
+      - name: 测试覆盖率门禁（pytest + coverage，阈值 80%）
         run: |
           python -m coverage run -m pytest tests -q
           python -m coverage report
@@ -73,7 +74,10 @@ jobs:
           names = zipfile.ZipFile(whls[0]).namelist()
           assert "agent_toolguard/config/rules.yaml" in names, names
           assert "agent_toolguard/middleware/__init__.py" in names, names
+          assert "agent_toolguard/middleware/guard.py" in names, names
+          assert "agent_toolguard/py.typed" in names, names
           assert not any(n.startswith("agent_toolguard/intervention") for n in names), names
+          assert not any(n.startswith("test_agent/") for n in names), names
           print("wheel 打包检查通过:", whls[0])
           PY
 
@@ -82,12 +86,18 @@ jobs:
           pip install --force-reinstall --no-deps dist/*.whl
           cd /tmp
           python - <<'PY'
+          import importlib.util
+          from pathlib import Path
           from types import SimpleNamespace
           from langchain_core.messages import HumanMessage, ToolMessage
           import agent_toolguard
           from agent_toolguard import GuardMiddleware
+          from agent_toolguard.middleware import GuardMiddleware as _GM2
           from agent_toolguard.config.loader import ConfigLoader
+          assert _GM2 is GuardMiddleware
           assert "site-packages" in agent_toolguard.__file__, agent_toolguard.__file__
+          assert (Path(agent_toolguard.__file__).parent / "py.typed").is_file()
+          assert importlib.util.find_spec("test_agent") is None, "test_agent 不应随 wheel 分发"
           mw = GuardMiddleware(ConfigLoader(), session_id="ci-wheel", mode_override="enforce")
           allow = SimpleNamespace(
               tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "a1"},

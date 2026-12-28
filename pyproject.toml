@@ -63,12 +63,13 @@ Changelog = "https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/CH
 Security = "https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md"
 
 [tool.setuptools.packages.find]
-# 只打包两个 Python 包；tests/ experiments/ scripts/ docs/ backup/ data/ 不入库。
-include = ["agent_toolguard*", "test_agent*"]
+# 只打包核心包 agent_toolguard；tests/ experiments/ scripts/ docs/ backup/ data/ 不入库。
+# test_agent/ 是仓库内的被测 Agent 靶子与旧路径兼容层，不随 wheel 分发。
+include = ["agent_toolguard*"]
 
 [tool.setuptools.package-data]
-# 默认规则配置随包分发：源码安装与 wheel 安装均可通过 ConfigLoader() 直接加载。
-agent_toolguard = ["config/*.yaml"]
+# 默认规则配置与 PEP 561 类型标记随包分发：源码安装与 wheel 安装均可直接加载/类型检查。
+agent_toolguard = ["config/*.yaml", "py.typed"]
 
 [tool.ruff]
 line-length = 120
@@ -87,10 +88,11 @@ ignore_missing_imports = true
 follow_imports = "silent"
 
 [tool.coverage.run]
-source = ["agent_toolguard", "test_agent"]
-omit = ["test_agent/api_chat_model.py"]
+source = ["agent_toolguard"]
+omit = []
 
 [tool.coverage.report]
-fail_under = 70
+# 当前实测 84%（2026-12-28，SQLite 审计补测后由 79% 提升）；门禁取 80% 保留余量。
+fail_under = 80
 skip_empty = true
 show_missing = true

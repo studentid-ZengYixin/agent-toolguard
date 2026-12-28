@@ -7,6 +7,12 @@ venv/
 # 生成），刻意纳入版本库以便他人复现论文报表，故不忽略 *.gz。
 data/*.db
 
+# 测试/覆盖率缓存
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
 # python缓存
 __pycache__/
 *.pyc

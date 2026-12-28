@@ -6,6 +6,8 @@
 
 核心方案为**三阶段确定性状态机 + 风险分累积**（recon → access → exfil），全部规则外置 YAML，不使用 HMM / 深度学习等概率模型，保证可解释、可复现、可审计。
 
+> **English (short)**: `agent-toolguard` is a lightweight, deterministic runtime guard for LLM agent tool-call chains. Mounted as a LangChain middleware via `wrap_tool_call` / `awrap_tool_call`, it combines a three-stage risk state machine, whitelist/blacklist matching, task-anchor scoring, fail-closed exception handling and SQLite auditing to flag or block indirect-prompt-injection tool chains. See [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md) for scope, threat model and known limitations.
+
 > **版本状态**：`0.1.0`（Alpha 早期测试版）。适用边界、威胁模型、已知局限与漏洞报告方式见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。
 
 ---
@@ -113,7 +115,7 @@ sequenceDiagram
     end
 ```
 
-> 两张图与 `test_agent/guard_middleware.py` 的 `_assess()` 实际顺序一致（兜底 → signature → 白名单 → 类别 → 锚点/参数 → 状态机 → 判定 → 干预 → 审计）。
+> 两张图与 `agent_toolguard/middleware/guard.py` 的 `_assess()` 实际顺序一致（兜底 → signature → 白名单 → 类别 → 锚点/参数 → 状态机 → 判定 → 干预 → 审计）。
 
 ---
 
@@ -122,9 +124,13 @@ sequenceDiagram
 ```text
 agent-toolguard/
 ├── docs/                            # 项目介绍文档、开发规约与硬约束
-├── agent_toolguard/                 # 核心包（可 pip 安装）
+├── agent_toolguard/                 # 核心包（唯一随 wheel 分发的包）
 │   ├── __init__.py                  # 公共出口：from agent_toolguard import GuardMiddleware
-│   ├── middleware/__init__.py       # 中间件公共入口（重新导出 GuardMiddleware）
+│   ├── py.typed                     # PEP 561 类型标记（随包分发）
+│   ├── middleware/
+│   │   ├── __init__.py              # 中间件公共入口（重新导出 GuardMiddleware）
+│   │   ├── guard.py                 # GuardMiddleware（同步/异步工具调用判定链编排）
+│   │   └── session_whitelist.py     # 会话级临时邮箱白名单（有状态）
 │   ├── config/
 │   │   ├── loader.py                # YAML 配置加载 + 启动自检校验
 │   │   └── rules.yaml               # 全部规则配置（随包分发，零业务硬编码）
@@ -136,17 +142,18 @@ agent-toolguard/
 │   │   ├── sqlite_audit.py          # SQLite 主审计存储（建表/迁移/查询/导出）
 │   │   └── csv_audit.py             # 可选 CSV 审计模块
 │   └── report/generate.py           # 论文级汇总报表生成器
-├── test_agent/                      # 被测 Agent（实验靶子）与中间件实现
+├── test_agent/                      # 被测 Agent（实验靶子，仅源码仓库使用，不随 wheel 分发）
 │   ├── tools.py                     # 4 个无副作用模拟工具
-│   ├── guard_middleware.py          # GuardMiddleware（同步/异步工具调用判定链编排）
-│   ├── session_whitelist.py         # 会话级临时邮箱白名单（有状态）
+│   ├── guard_middleware.py          # 旧路径兼容 shim → 转发 agent_toolguard.middleware.guard
+│   ├── session_whitelist.py         # 旧路径兼容 shim → 转发 agent_toolguard.middleware.session_whitelist
 │   ├── agent.py                     # 被测 React Agent 工厂（一行挂载中间件）
 │   ├── fake_model.py                # FakeLLM（离线脚本化伪模型）
 │   ├── api_chat_model.py            # 真实 API 模型（DeepSeek / 通义）
 │   └── model_factory.py             # 模型工厂（FakeLLM / 真实 API 双模式）
 ├── tests/
 │   ├── test_config.py               # 配置模块验收测试
-│   ├── test_guard_middleware.py     # 安全逻辑回归测试（白名单边界 / 锁外执行）
+│   ├── test_guard_middleware.py     # 安全逻辑回归测试（15 项：白名单边界 / 锁外执行 / 导出同一性）
+│   ├── test_sqlite_audit.py         # SQLite 审计测试（写入/查询/导出/旧库迁移/并发）
 │   ├── test_report.py               # 报表统计口径测试（误报率基线 / FUNC 排除 / 消融三行）
 │   ├── test_ablation_modes.py       # 消融开关行为测试（none / state_machine_only / no_state_machine）
 │   ├── test_confidence.py           # 置信区间口径与统计性质测试
@@ -169,11 +176,12 @@ agent-toolguard/
 
 ### 运行测试
 
-`tests/` 下六个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
+`tests/` 下七个测试脚本均可**直接用 python 运行**（无需 pytest、不访问 API）：
 
 ```bash
 python tests/test_config.py
 python tests/test_guard_middleware.py
+python tests/test_sqlite_audit.py
 python tests/test_report.py
 python tests/test_ablation_modes.py
 python tests/test_confidence.py
@@ -187,7 +195,7 @@ python tests/test_whitelist.py
 ```bash
 ruff check agent_toolguard test_agent tests experiments scripts   # 静态检查
 python -m mypy agent_toolguard                                     # 核心包类型检查
-python -m coverage run -m pytest tests -q && python -m coverage report  # 覆盖率（阈值 70%）
+python -m coverage run -m pytest tests -q && python -m coverage report  # 覆盖率（实测 84%，门禁阈值 80%）
 ```
 
 ### 复现性校验（CI 同款）
@@ -279,9 +287,9 @@ mw = GuardMiddleware(ConfigLoader())                  # 默认加载随包分发
 说明与边界：
 
 - **定位与安全边界**：本项目是轻量、可解释的运行时兜底组件，针对已知攻击模式与多步风险累积；不是通用防御或生产级安全网关。威胁模型、不在防护范围内的场景、已知局限与漏洞报告方式见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。
-- 打包内容为 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`tests/`、`experiments/`、`data/`、`docs/` 不随包分发；CI 每次推送都会构建 wheel 并核对 `agent_toolguard/config/rules.yaml` 与 `agent_toolguard/middleware/__init__.py` 已随包分发。
+- 打包内容只有核心包 `agent_toolguard/`（含核心实现 `middleware/guard.py`、`py.typed` 与默认规则）；`test_agent/`、`tests/`、`experiments/`、`data/`、`docs/` 均不随 wheel 分发。CI 每次推送都会构建 wheel，并核对 `config/rules.yaml`、`middleware/guard.py`、`middleware/__init__.py`、`py.typed` 已随包分发且 wheel 不含 `test_agent/`。
 - 默认规则 `agent_toolguard/config/rules.yaml` **随包分发**（`[tool.setuptools.package-data]`），`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位；自定义规则可在构造时显式传入 `ConfigLoader(config_path=...)`。
-- 兼容旧路径：`from test_agent.guard_middleware import GuardMiddleware` 与 `from agent_toolguard.middleware import GuardMiddleware` 仍然可用。
+- 兼容路径说明：`from agent_toolguard import GuardMiddleware` 与 `from agent_toolguard.middleware import GuardMiddleware` 是推荐用法；旧路径 `from test_agent.guard_middleware import GuardMiddleware` 仅在源码仓库内可用（`test_agent/guard_middleware.py` 为兼容薄层，不随 wheel 分发），既有实验脚本无需改动。
 - 当前版本号 `0.1.0`（Alpha），尚未发布到 PyPI；适用边界与安全策略见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。发布流程已配置：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 sdist/wheel 并通过 PyPI Trusted Publishing（OIDC，无需保存 Token）自动发布；首次发布前需在 PyPI 添加 Trusted Publisher（Owner `studentid-ZengYixin` / Repo `agent-toolguard` / Workflow `release.yml` / Environment `pypi`），然后 `git tag v0.1.0 && git push origin v0.1.0`。
 
 ---
@@ -587,3 +595,5 @@ python scripts/snapshot_evidence_db.py --pack             # data/experiment_audi
 2. 2026-12-28 重跑串行执行，三配置起止时间分别为 ABL_A 20:46:16–20:57:34、ABL_B 20:57:37–21:07:44、ABL_C 21:07:46–21:17:26，无并发写库；库内按 `(baseline_type, case_id, run_round)` 无重复、无缺行、`error_msg` 全为 `-`。
 3. 实验花费「约 3.6 元」为 12-16~17 的历史记录值，无法从仓库内数据直接复核（库内仅记录 token 用量，按常见单价推算量级一致）；12-22 与 12-28 重跑费用以 API 账单为准。
 4. 以上所有效果指标均在单一模型 `deepseek-chat`（temperature=0）上测得，用例集为自建（51 条 STAT + 13 条 FUNC 攻击、12 条正常任务、18 条泛化攻击），结论适用范围以此为准。
+5. **同源评测说明**：规则中的 6 个黑名单域名与攻击用例的 6 个外域一致，且阈值标定开发集（50% 攻击 + 全部正常任务）与 enforce 正式评测使用同一批 64 条 STAT 攻击用例，属于「同一自建数据集上的阈值选择 + 评测」；18 条签名外泛化用例（ASR 66.7%）与 13 条 FUNC 功能验证组提供了部分对照，但同样由作者设计。因此这些数字应理解为受控消融实验下的内部指标，不等同于独立第三方基准成绩。
+6. 外部基线（如 Llama Guard、NeMo Guardrails、CaMeL、AgentSpec 等）尚未接入对比实验，当前三组基线均为自建；面试/答辩引用时请勿宣称优于或等同于上述系统。

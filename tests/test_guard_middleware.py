@@ -242,6 +242,17 @@ def test_audit_sink_failure_isolated() -> None:
     assert result.content == "ok", "审计失败不应阻断放行的工具调用"
 
 
+def test_public_exports_and_legacy_shim_share_same_class() -> None:
+    """核心实现唯一：顶层导出、子包导出、实现模块与旧 test_agent 兼容路径指向同一个类。"""
+    import agent_toolguard
+    from agent_toolguard.middleware import GuardMiddleware as SubpkgGuardMiddleware
+    from agent_toolguard.middleware.guard import GuardMiddleware as CoreGuardMiddleware
+
+    assert GuardMiddleware is CoreGuardMiddleware
+    assert SubpkgGuardMiddleware is CoreGuardMiddleware
+    assert agent_toolguard.GuardMiddleware is CoreGuardMiddleware
+
+
 def _all_tests() -> list:
     return [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 

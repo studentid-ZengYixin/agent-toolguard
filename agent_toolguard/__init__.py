@@ -16,7 +16,7 @@ __all__ = ["GuardMiddleware", "__version__"]
 def __getattr__(name: str) -> Any:
     """按需导出公共符号，避免导入子模块时触发循环导入。"""
     if name == "GuardMiddleware":
-        from test_agent.guard_middleware import GuardMiddleware
+        from agent_toolguard.middleware.guard import GuardMiddleware
 
         return GuardMiddleware
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
