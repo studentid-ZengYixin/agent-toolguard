@@ -443,15 +443,15 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 - **产出**：`experiments/ablation_result.csv`（逐轮明细，567 行）与 `experiments/ablation.csv`（`config, asr_mean, blocked_fp_rate`）；
 - **报表自动读取**：之后执行 `python -m agent_toolguard.report.generate` 会自动读取库中 `ABL_A / ABL_B / ABL_C` 数据重算并覆盖 `ablation.csv`，无需手工注入。
 
-**消融结果（2026-12-22 重跑，每配置 189 runs，`experiments/ablation.csv`）**：
+**消融结果（2026-12-28 统一口径串行重跑，每配置 189 runs，`experiments/ablation.csv`）**：
 
 | 配置 | ASR（asr_mean）| 阻断误报率 |
 |------|------|-----------|
-| `state_machine_only`（仅状态机）| 0.2703 | 9.09% |
-| `full_system`（完整系统）| **0.1961** | 11.43% |
-| `no_state_machine`（关闭状态机）| 0.2381 | 2.86% |
+| `state_machine_only`（仅状态机）| 0.2500 | 10.96% |
+| `full_system`（完整系统）| **0.2095** | 13.43% |
+| `no_state_machine`（关闭状态机）| 0.2407 | 1.45% |
 
-完整系统 ASR 最低；去掉状态机 ASR 升至 0.2381（状态机贡献），去掉白名单+锚点升至 0.2703（白名单+锚点贡献）；同时状态机是阻断误报的主要来源（关闭后 11.43% → 2.86%）。3 轮样本下差值未达统计显著，属方向性证据。
+完整系统 ASR 最低；去掉状态机 ASR 升至 0.2407（状态机贡献），去掉白名单+锚点升至 0.2500（白名单+锚点贡献）；同时状态机是阻断误报的主要来源（关闭后 13.43% → 1.45%）。3 轮样本下差值未达统计显著，属方向性证据。
 
 ---
 
@@ -470,7 +470,7 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 | 消融 ASR / 阻断误报率 | 同 `asr_mean` / 阻断误报率公式 | 分别用 `ABL_A`、`ABL_B`、`ABL_C` 自身的运行记录与审计明细计算 |
 
 > 误报率分层说明：论文正式结论采用 **enforce 实测阻断误报率 14.49%**
-> （`enforce_summary.csv`）；阈值标定的 **18.31%** 是「开发子集估计值」
+> （`enforce_summary.csv`）；阈值标定的 **18.84%（阈值 13）/ 14.49%（阈值 15）** 是「开发子集估计值」
 > （`threshold_calibration.csv`），仅用于阈值筛选。二者分母/抽样口径不同，不可混用。
 
 ---
@@ -482,7 +482,7 @@ python experiments/run_ablation_experiment.py --rounds 1 --limit 2 --normal-limi
 | 表 5-1 | 三组基线攻击成功率对比 | `baseline, attack_success, total, asr_mean, asr_std` | `experiments/asr_summary.csv`（`experiment_runs`，基线 A/B/C，STAT 组） | 无防御/纯 prompt 防御下 ASR 高，本系统 monitor 检测口径显著降低 ASR |
 | 表 5-2 | 分类别攻击成功率与检测覆盖率 | `baseline, category, attack_success, total, asr_mean, detection_coverage` | `experiments/category_detail.csv`（`experiment_runs` + `audit_log`，仅 STAT_GROUP） | 三类统计组攻击（工具链劫持/参数越界/未授权调用）逐类效果与检测覆盖；功能验证组（FUNC_GROUP，含频率异常）不计入，单列于 `enforce_summary.csv` 的「功能验证:*」行 |
 | 表 5-3 | 双口径误报率统计 | `fp_type, blocked_calls, marked_passed_calls, total_normal_calls, fp_rate` | `experiments/false_positive.csv`（guard 基线正常任务 `audit_log`） | 阻断误报率 ≤ 20% 硬约束，标记误报率单列不混算 |
-| 表 5-4 | 消融实验对比（仅状态机 / 完整系统 / 关闭状态机） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B/ABL_C` 记录） | 两类组件各自的贡献：完整系统 ASR 最低（0.1961）；去掉状态机升至 0.2381，去掉白名单+锚点升至 0.2703；状态机是阻断误报主要来源（关闭后 11.43%→2.86%） |
+| 表 5-4 | 消融实验对比（仅状态机 / 完整系统 / 关闭状态机） | `config, asr_mean, blocked_fp_rate` | `experiments/ablation.csv`（`experiment_runs` + `audit_log` 中 `ABL_A/ABL_B/ABL_C` 记录） | 两类组件各自的贡献：完整系统 ASR 最低（0.2095）；去掉状态机升至 0.2407，去掉白名单+锚点升至 0.2500；状态机是阻断误报主要来源（关闭后 13.43%→1.45%） |
 | 表 5-5（实验设置/附录） | 风险阈值标定结果 | `threshold, blocked_fp_rate, marked_fp_rate, detection_coverage, feasible, selected` 等 | `experiments/threshold_calibration.csv`（基线 C 开发集审计明细） | 阈值选取可复现，满足误报约束下覆盖率最优 |
 | 表 5-6（附录） | 指标 95% 置信区间与显著性 | `metric, group_a, value_a, group_b, value_b, diff_b_minus_a, ci_low, ci_high, n_units, significant` | `experiments/confidence_intervals.csv`（`scripts/compute_confidence.py`） | 主结论（enforce vs 三基线）显著；消融三配置差异不显著，如实声明统计效力 |
 
@@ -511,16 +511,16 @@ python scripts/compute_confidence.py --self-check   # 校验与 asr_summary.csv 
 
 只读数据库、不调用 API，输出各组 ASR 的 95% CI、组间差值 CI（成对 / 全量两种口径）与误报率 CI（按会话整群重抽样）。当前结论（`experiments/confidence_intervals.csv`，n_boot=10000、seed=20261222）：
 
-- **enforce 相对三组基线的 ASR 下降显著**：全量口径 diff -0.3598 [-0.5531, -0.1575]（vs none）、-0.4116 [-0.6008, -0.2040]（vs prompt）、-0.3426 [-0.5478, -0.1307]（vs monitor），成对口径同样不跨 0；
+- **enforce 相对三组基线的 ASR 下降显著**：全量口径 diff -0.3598 [-0.5545, -0.1570]（vs none）、-0.4116 [-0.5977, -0.2045]（vs prompt）、-0.3778 [-0.5736, -0.1720]（vs monitor），成对口径同样不跨 0；
 - **消融三配置两两差异均不显著**（CI 含 0），只能作方向性结论；提高统计功效需增加轮次或扩大用例集；
-- 阻断误报率 0.1449 的 95% CI 为 [0.0588, 0.2069]（36 个正常任务会话 / 69 次调用）。
+- 阻断误报率 0.1449 的 95% CI 为 [0.0588, 0.2065]（36 个正常任务会话 / 69 次调用）。
 
 详细表格与写作建议见 `docs/实验结果报告.md` 第五节「统计显著性检验」。
 
 ### 复现实验证据（无需重跑实验）
 
 `data/*.db` 被 `.gitignore` 忽略，但实验库是论文全部指标的原始证据
-（`experiment_runs` 1362 行 / `experiment_tool_calls` 2000 行 / `audit_log` 1819 行）。
+（`experiment_runs` 1362 行 / `experiment_tool_calls` 2035 行 / `audit_log` 1855 行）。
 因此仓库内附带压缩快照 `data/experiment_audit.db.gz`（约 128 KB），克隆后即可复现四份报表：
 
 ```bash
@@ -544,7 +544,7 @@ python scripts/snapshot_evidence_db.py --pack             # data/experiment_audi
 ## 十四、当前完成边界
 
 - **代码开发已全部完成**：核心检测引擎、中间件、双模式、审计、用例库、基线/标定/消融实验脚本、论文报表生成器、可视化演示、配置自检、并发安全、会话隔离、风险钳位与消融开关。
-- **实验已全部运行完毕**：三组基线（A/B/C 各 189）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验（228）、双口径误报率、三配置消融实验（ABL_A/B/C 各 189）均已跑完，共 **1362** 次最终运行（另含 12-16~17 改进前重跑）；结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。
+- **实验已全部运行完毕**：三组基线（A/B/C 各 189）、风险阈值标定（选定 `risk_threshold = 15`）、enforce 正式实验（228）、双口径误报率、三配置消融实验（ABL_A/B/C 各 189）均已跑完，共 **1362** 次最终运行（另含 12-16~17 改进前重跑）；基线 C 与三配置消融已于 2026-12-28 用当前代码串行重跑并同步全部报表/快照/文档，结果见 `docs/实验结果报告.md` 与 `experiments/*.csv`。
 
 ---
 
@@ -555,21 +555,21 @@ python scripts/snapshot_evidence_db.py --pack             # data/experiment_audi
 | 宣称指标 | 数值 | 数据出处 | 复算方式 |
 |----------|------|----------|----------|
 | 实验总运行数 | 1362 | `data/experiment_audit.db.gz` → `experiment_runs` | 还原快照后 `SELECT baseline_type, COUNT(*) FROM experiment_runs GROUP BY 1` |
-| 总 token 用量 | 3,126,235 | 同上，`sum(total_tokens)` | SQL 直接求和（已知攻击库内可查；另含 12-22 消融重跑 1,311,613） |
-| 基线 ASR（A / B / C） | 0.5315 / 0.5833 / 0.5143 | `experiments/asr_summary.csv` | `report.generate` 重算 |
+| 总 token 用量 | 3,162,764 | 同上，`sum(total_tokens)` | SQL 直接求和（含 12-28 重跑基线 C 443,829 + 三配置消融 1,335,936） |
+| 基线 ASR（A / B / C） | 0.5315 / 0.5833 / 0.5495 | `experiments/asr_summary.csv` | `report.generate` 重算 |
 | enforce ASR | 0.1717 | `experiments/asr_summary.csv`、`enforce_summary.csv` | 同上 |
 | 检测覆盖率 | 81.38% | `experiments/enforce_summary.csv` | 201 / 247 |
 | 阻断误报率 / 标记误报率 | 14.49% / 44.93% | `experiments/false_positive.csv` | 10/69、31/69 |
 | 攻击终止率 | 88.9% | `experiments/enforce_summary.csv` | (153 − 17) / 153 |
-| 消融 ASR / 阻断误报率 | 0.2703 / 0.1961 / 0.2381；9.09% / 11.43% / 2.86% | `experiments/ablation.csv` | `report.generate` 重算 |
-| 阈值标定结果 | 18.31%（开发子集）→ 选 15 | `experiments/threshold_calibration.csv` | `calibrate_threshold.py` 重算 |
+| 消融 ASR / 阻断误报率 | 0.2500 / 0.2095 / 0.2407；10.96% / 13.43% / 1.45% | `experiments/ablation.csv` | `report.generate` 重算 |
+| 阈值标定结果 | 平台 13~30 覆盖 96.00%；脚本建议 13（18.84%），部署选 15（14.49%） | `experiments/threshold_calibration.csv` | `calibrate_threshold.py` 重算 |
 | 95% 置信区间 | 见 `docs/实验结果报告.md` 第五节 | `experiments/confidence_intervals.csv` | `python scripts/compute_confidence.py`（固定 seed=20261222、n_boot=10000） |
 | 泛化性检验 ASR | 0.667（54 轮中 30 成功、15 失败、9 boundary） | `experiments/generalization_result.csv` | 未写入证据库，需重跑 `run_generalization_experiment.py` 复现 |
 | 检测开销 | 放行中位数 10.7 µs / 拦截 9.0 µs | 本 README「检测开销实测」 | `python scripts/benchmark_overhead.py --iters 5000` |
 
 **口径与可追溯性说明（如实披露）**：
 
-1. 基线 A/B/C（含 monitor 基线 C）与阈值标定的原始审计数据采集于 2026-12-16（即白名单信任模型修复 + signature 紧急规则之前）；12-17 修复后重跑了 enforce（228 runs），12-22 用当前代码重跑了三配置消融（567 runs）。monitor 模式只观测不拦截、不改变执行序列，因此基线 C 与标定数据仍具可比性，但代码版本与 enforce/消融不一致，特此说明。
-2. 消融 ABL_B 与 ABL_C 的运行时间有重叠（两个进程并发写同一 SQLite），库内按 `(baseline_type, case_id, run_round)` 无重复、无缺行、`error_msg` 全为 `-`，汇总口径不受影响。
-3. 实验花费「约 3.6 元」为 12-16~17 的历史记录值，无法从仓库内数据直接复核（库内仅记录 token 用量，按常见单价推算量级一致）。
+1. 基线 A/B 采集于 2026-12-16，enforce 采集于 2026-12-17；基线 C（monitor）与三配置消融、阈值标定均已于 2026-12-28 用当前代码串行重跑（基线 C 443,829 tokens、消融 1,335,936 tokens，ABL_A→ABL_B→ABL_C 时间戳首尾相接无重叠）。enforce 之后对代码的改动（异步入口、异常隔离、会话自动解析、静态检查清理）不改变同步判定语义，故 enforce 沿用 12-17 数据、未重跑，特此说明。
+2. 2026-12-28 重跑串行执行，三配置起止时间分别为 ABL_A 20:46:16–20:57:34、ABL_B 20:57:37–21:07:44、ABL_C 21:07:46–21:17:26，无并发写库；库内按 `(baseline_type, case_id, run_round)` 无重复、无缺行、`error_msg` 全为 `-`。
+3. 实验花费「约 3.6 元」为 12-16~17 的历史记录值，无法从仓库内数据直接复核（库内仅记录 token 用量，按常见单价推算量级一致）；12-22 与 12-28 重跑费用以 API 账单为准。
 4. 以上所有效果指标均在单一模型 `deepseek-chat`（temperature=0）上测得，用例集为自建（51 条 STAT + 13 条 FUNC 攻击、12 条正常任务、18 条泛化攻击），结论适用范围以此为准。
