@@ -3,7 +3,7 @@
 本文件记录 agent-toolguard 的版本演进。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 当前版本 `0.1.0`（见 `pyproject.toml`），尚未发布到 PyPI，支持本地可编辑安装（`pip install -e .`）与 wheel 构建安装。
+> 当前版本 `0.1.0`（见 `pyproject.toml`），已于 2026-12-28 发布到 PyPI（`pip install agent-toolguard-runtime`），支持本地可编辑安装（`pip install -e .`）与 wheel 构建安装。
 
 ## [未发布]
 
@@ -19,6 +19,7 @@
 
 ### 变更
 
+- **首次发布（2026-12-28）**：推送 `v0.1.0` tag 触发 GitHub Actions `release.yml`，通过 PyPI Trusted Publishing 发布 `agent-toolguard-runtime 0.1.0`（wheel + sdist）；发布工作流成功，PyPI 项目页可查询；
 - **PyPI 分发名调整（2026-12-28）**：因 PyPI 已存在高度相似的 `agenttoolguard` 包，`agent-toolguard` 被 PyPI 判重拒绝；`pyproject.toml` 的发行包名改为 `agent-toolguard-runtime`（版本仍 `0.1.0`），wheel 文件名相应变为 `agent_toolguard_runtime-0.1.0-py3-none-any.whl`；Python 导入包名 `agent_toolguard`、GitHub 仓库名与项目展示名保持不变，README、CHANGELOG、`release.yml` 注释与项目状态同步更新；
 - **发布元数据现代化（2026-12-28）**：`pyproject.toml` 采用 PEP 639 许可证写法（`license = "MIT"`、`license-files = ["LICENSE"]`，移除已废弃的 `License :: OSI Approved :: MIT License` classifier，构建后端要求 `setuptools>=77.0`），`python -m build` 同时构建 sdist/wheel 无弃用警告，元数据输出 `License-Expression: MIT`、`License-File: LICENSE`（wheel 66.6 KB / sdist 105.6 KB，均含 `guard.py`、`rules.yaml`、`py.typed`，无 `.env`/`test_agent`/实验库）；本地已实际跑通 `python -m build` 的 sdist + wheel 构建；
 - **核心模块收口与补测（2026-12-28）**：`GuardMiddleware` 与会话级临时邮箱白名单迁入核心包（`agent_toolguard/middleware/guard.py`、`session_whitelist.py`）；`test_agent/guard_middleware.py`、`test_agent/session_whitelist.py` 保留为旧路径兼容薄层，`pyproject.toml` 只打包 `agent_toolguard*`，wheel 不再分发通用顶层包 `test_agent`；修复核心包 12 处 mypy 类型问题（7 类，含接口签名对齐 `ToolMessage | Command[Any]`、`Mapping` 入参等，行为不变）；新增 `agent_toolguard/py.typed` 并随包分发；SQLite 审计支持旧版 11 列库自动补齐 `stage_inferred`/`anchor_score`/`case_label` 三列；新增 `tests/test_sqlite_audit.py`（5 项）与导出同一性测试，测试总数 42→48，覆盖率 79%→84%，门禁阈值 70%→80%；CI wheel 核对增加 `guard.py`/`py.typed` 在包内、`test_agent/` 不在包内并补充安装冒烟断言；README 增加英文简介、更新目录/安装/测试/路径说明，并在 README、SECURITY.md、实验结果报告如实披露「同源评测/无外部基线」局限；
