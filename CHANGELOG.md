@@ -19,6 +19,7 @@
 
 ### 变更
 
+- **发布前整理（2026-12-28）**：`pyproject.toml` 运行时依赖改为兼容范围（`>=实测版本,<下一主版本`），`streamlit` / `altair` 移入可选 `demo` extra（`pip install "agent-toolguard[demo]"`）；补齐作者、关键词、`Development Status :: 3 - Alpha` 等 PyPI 元数据与项目链接；新增 `SECURITY.md`（支持版本、漏洞报告方式、威胁模型、不在防护范围内的场景、已知局限与安全使用建议）；README 补充 wheel 构建/安装与依赖策略说明；
 - **实验统一口径重跑（2026-12-28）**：用当前代码串行重跑基线 C（monitor，189 runs，ASR 0.5495）与三配置消融（ABL_A/B/C 各 189 runs：ASR 0.2500 / 0.2095 / 0.2407，阻断误报率 10.96% / 13.43% / 1.45%），并基于新基线 C 重扫阈值标定（平台 13~30 覆盖 96.00%；脚本建议 13，部署保持 15）；同步更新 4 份汇总 CSV、`confidence_intervals.csv`、证据库快照与全部文档数字（库内合计 1362 runs / 3,162,764 tokens）；enforce 数据（2026-12-17）判定逻辑未变，未重跑；
 - 默认规则配置由 `configs/rules.yaml` 迁入 `agent_toolguard/config/rules.yaml`，并通过 `[tool.setuptools.package-data]` 随包分发：`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位（传 `config_path` 仍可覆盖）；`configs/` 目录并入包内；
 - 异常处理策略明确化：判定链内部异常按 fail-closed 拦截本次调用并记录日志；单个审计 sink 写入失败仅记录日志并跳过，不影响判定与工具执行主流程；

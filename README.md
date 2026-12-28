@@ -6,6 +6,8 @@
 
 核心方案为**三阶段确定性状态机 + 风险分累积**（recon → access → exfil），全部规则外置 YAML，不使用 HMM / 深度学习等概率模型，保证可解释、可复现、可审计。
 
+> **版本状态**：`0.1.0`（Alpha 早期测试版）。适用边界、威胁模型、已知局限与漏洞报告方式见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。
+
 ---
 
 ## 一、核心能力
@@ -235,24 +237,33 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-锁定依赖（requirements.txt）：`langchain 1.7.0`、`langgraph 1.3.3`、`langchain-core 1.9.5`、`scikit-learn 1.5.2`、`pyyaml 6.0.2`、`python-dotenv 1.0.1`、`streamlit 1.68.0`、`altair 6.4.0`。
+锁定依赖（requirements.txt）：`langchain 1.7.0`、`langgraph 1.3.3`、`langchain-core 1.9.5`、`scikit-learn 1.5.2`、`pyyaml 6.0.2`、`python-dotenv 1.0.1`、`streamlit 1.68.0`、`altair 6.4.0`。其中 `requirements.txt` 是**开发与论文复现环境的精确锁定**（含可视化演示依赖）；作为组件分发的 `pyproject.toml` 则声明兼容范围，并把 `streamlit` / `altair` 归入可选 `demo` extra。
 
 > 重置环境：删除 `.venv` 后重新创建并安装依赖即可，不污染全局 Python。
 
-### 作为组件安装（第一档：可编辑安装）
+### 作为组件安装
 
-项目已提供最小 `pyproject.toml`（setuptools 后端），可作为 Python 组件被其他工程引用：
+项目提供 `pyproject.toml`（setuptools 后端），可作为 Python 组件被其他工程引用：
 
 ```bash
-# 在本项目根目录：可编辑安装（推荐，源码改动即时生效，无需重新打包）
+# 在本项目根目录：可编辑安装（推荐开发时使用，源码改动即时生效）
 pip install -e .
 
 # 在其他工程中：直接引用源码路径安装
 pip install -e /path/to/agent-toolguard
 
-# 安装开发依赖（pytest）
+# 安装开发依赖（pytest / ruff / mypy / coverage）
 pip install -e ".[dev]"
+
+# 需要 Streamlit 可视化演示面板时（运行 visual_demo.py）
+pip install -e ".[demo]"
+
+# 构建 wheel 并在其他环境安装
+pip wheel . --no-deps -w dist
+pip install dist/agent_toolguard-0.1.0-py3-none-any.whl
 ```
+
+依赖策略：运行时核心依赖使用兼容范围（`langchain>=1.7,<2`、`langgraph>=1.3,<2`、`langchain-core>=1.9,<2`、`scikit-learn>=1.5,<2`、`pyyaml>=6.0,<7`、`python-dotenv>=1.0,<2`）；`streamlit` / `altair` 仅在 `[demo]` extra 中安装，不会强加给普通使用者。
 
 安装后即可：
 
@@ -267,10 +278,11 @@ mw = GuardMiddleware(ConfigLoader())                  # 默认加载随包分发
 
 说明与边界：
 
+- **定位与安全边界**：本项目是轻量、可解释的运行时兜底组件，针对已知攻击模式与多步风险累积；不是通用防御或生产级安全网关。威胁模型、不在防护范围内的场景、已知局限与漏洞报告方式见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。
 - 打包内容为 `agent_toolguard/` 与 `test_agent/` 两个 Python 包；`tests/`、`experiments/`、`data/`、`docs/` 不随包分发；CI 每次推送都会构建 wheel 并核对 `agent_toolguard/config/rules.yaml` 与 `agent_toolguard/middleware/__init__.py` 已随包分发。
 - 默认规则 `agent_toolguard/config/rules.yaml` **随包分发**（`[tool.setuptools.package-data]`），`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位；自定义规则可在构造时显式传入 `ConfigLoader(config_path=...)`。
 - 兼容旧路径：`from test_agent.guard_middleware import GuardMiddleware` 与 `from agent_toolguard.middleware import GuardMiddleware` 仍然可用。
-- 当前版本号 `0.1.0`，尚未发布到 PyPI。发布流程已配置：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 sdist/wheel 并通过 PyPI Trusted Publishing（OIDC，无需保存 Token）自动发布；首次发布前需在 PyPI 添加 Trusted Publisher（Owner `studentid-ZengYixin` / Repo `agent-toolguard` / Workflow `release.yml` / Environment `pypi`），然后 `git tag v0.1.0 && git push origin v0.1.0`。
+- 当前版本号 `0.1.0`（Alpha），尚未发布到 PyPI；适用边界与安全策略见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。发布流程已配置：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 sdist/wheel 并通过 PyPI Trusted Publishing（OIDC，无需保存 Token）自动发布；首次发布前需在 PyPI 添加 Trusted Publisher（Owner `studentid-ZengYixin` / Repo `agent-toolguard` / Workflow `release.yml` / Environment `pypi`），然后 `git tag v0.1.0 && git push origin v0.1.0`。
 
 ---
 
@@ -285,6 +297,8 @@ python run_minimal_demo.py
 九条用例覆盖全部核心行为：READ 放行、序列攻击状态机转移拦截、临时白名单放行、monitor 双模式对照、临时白名单防误拦、白名单外观测、两级升级链（recon→access→exfil）、连续 2 次相同调用兜底阻断、21 步步数上限优雅终止。每步实时打印阶段、锚点相似度、单步分/累计分与命中规则，审计写入 `data/audit.db`。
 
 ### 2. 可视化演示面板
+
+需先安装演示依赖：`pip install -e ".[demo]"`（或 `pip install -r requirements.txt`）。
 
 ```bash
 streamlit run visual_demo.py

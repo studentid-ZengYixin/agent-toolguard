@@ -1,3 +1,5 @@
+# 开发 / 论文复现环境的精确锁定依赖（含 Streamlit 演示依赖）。
+# 作为组件分发时以 pyproject.toml 的兼容范围为准，演示依赖按需安装：[demo] extra。
 langchain==1.7.0
 langgraph==1.3.3
 langchain-core==1.9.5

@@ -9,25 +9,60 @@ description = "面向 LLM Agent 工具调用链的运行时检测与干预系统
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
-# 依赖与 requirements.txt 保持一致（版本锁定，避免实验结果不可复现）。
+authors = [{name = "ZengYixin"}]
+keywords = [
+    "llm-agent",
+    "agent-security",
+    "prompt-injection",
+    "tool-calling",
+    "langchain",
+    "runtime-protection",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# 运行时依赖使用兼容范围（>= 实测版本、< 下一主版本），避免与宿主工程依赖冲突；
+# 论文实验的精确锁定版本见 requirements.txt（复现实验环境用）。
 dependencies = [
-    "langchain==1.7.0",
-    "langgraph==1.3.3",
-    "langchain-core==1.9.5",
-    "scikit-learn==1.5.2",
-    "pyyaml==6.0.2",
-    "python-dotenv==1.0.1",
-    "streamlit==1.68.0",
-    "altair==6.4.0",
+    "langchain>=1.7.0,<2.0.0",
+    "langgraph>=1.3.3,<2.0.0",
+    "langchain-core>=1.9.5,<2.0.0",
+    "scikit-learn>=1.5.2,<2.0.0",
+    "pyyaml>=6.0.2,<7.0.0",
+    "python-dotenv>=1.0.1,<2.0.0",
 ]
 
 [project.optional-dependencies]
+# 可视化演示面板（visual_demo.py）依赖，按需安装：pip install "agent-toolguard[demo]"
+demo = [
+    "streamlit>=1.68.0,<2.0.0",
+    "altair>=6.4.0,<7.0.0",
+]
 dev = [
     "pytest==8.3.4",
     "ruff==0.17.8",
     "mypy==2.5.0",
     "coverage==7.18.1",
+    "streamlit==1.68.0",
+    "altair==6.4.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/studentid-ZengYixin/agent-toolguard"
+Repository = "https://github.com/studentid-ZengYixin/agent-toolguard"
+Issues = "https://github.com/studentid-ZengYixin/agent-toolguard/issues"
+Changelog = "https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/CHANGELOG.md"
+Security = "https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md"
 
 [tool.setuptools.packages.find]
 # 只打包两个 Python 包；tests/ experiments/ scripts/ docs/ backup/ data/ 不入库。
