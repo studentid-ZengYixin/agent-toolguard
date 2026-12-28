@@ -2,8 +2,11 @@ name: release
 
 # 发布 PyPI：推送形如 v0.1.0 的 tag 时触发（或手动运行）。
 # 采用 PyPI Trusted Publishing（OIDC），无需在仓库保存 API Token：
-#   1. 在 PyPI 项目 Settings → Publishing 添加 GitHub Trusted Publisher：
-#      Owner: studentid-ZengYixin / Repo: agent-toolguard / Workflow: release.yml / Environment: pypi
+#   1. 首次发布（项目尚未创建）：在 PyPI 账户 → Your projects → Publishing
+#      → Add a new pending publisher（Pending Trusted Publisher）填写：
+#      PyPI Project Name: agent-toolguard
+#      Owner: studentid-ZengYixin / Repository name: agent-toolguard
+#      Workflow name: release.yml / Environment name: pypi
 #   2. 在 GitHub 仓库 Settings → Environments 新建名为 pypi 的环境（可选加保护规则）
 #   3. git tag v0.1.0 && git push origin v0.1.0
 on:
@@ -43,6 +46,10 @@ jobs:
           assert len(whls) == 1 and len(sdists) == 1, (whls, sdists)
           names = zipfile.ZipFile(whls[0]).namelist()
           assert "agent_toolguard/config/rules.yaml" in names, names
+          assert "agent_toolguard/middleware/guard.py" in names, names
+          assert "agent_toolguard/middleware/__init__.py" in names, names
+          assert "agent_toolguard/py.typed" in names, names
+          assert not any(n.startswith("test_agent/") for n in names), names
           print("wheel OK:", whls[0])
           print("sdist OK:", sdists[0])
           PY
