@@ -8,7 +8,7 @@
 
 > **English (short)**: `agent-toolguard` is a lightweight, deterministic runtime guard for LLM agent tool-call chains. Mounted as a LangChain middleware via `wrap_tool_call` / `awrap_tool_call`, it combines a three-stage risk state machine, whitelist/blacklist matching, task-anchor scoring, fail-closed exception handling and SQLite auditing to flag or block indirect-prompt-injection tool chains. See [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md) for scope, threat model and known limitations.
 
-> **版本状态**：`0.1.0`（Alpha 早期测试版）。适用边界、威胁模型、已知局限与漏洞报告方式见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。
+> **版本状态**：`0.1.0`（Alpha 早期测试版），已于 2026-12-28 发布到 PyPI：`pip install agent-toolguard-runtime`。适用边界、威胁模型、已知局限与漏洞报告方式见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。
 
 ---
 
@@ -254,6 +254,12 @@ pip install -r requirements.txt
 项目提供 `pyproject.toml`（setuptools 后端），可作为 Python 组件被其他工程引用。PyPI 分发名为 `agent-toolguard-runtime`（因 PyPI 已有高度相似的 `agenttoolguard` 包），Python 导入包名仍为 `agent_toolguard`：
 
 ```bash
+# 从 PyPI 安装（已发布版本）
+pip install agent-toolguard-runtime
+
+# 需要 Streamlit 可视化演示面板时
+pip install "agent-toolguard-runtime[demo]"
+
 # 在本项目根目录：可编辑安装（推荐开发时使用，源码改动即时生效）
 pip install -e .
 
@@ -290,7 +296,7 @@ mw = GuardMiddleware(ConfigLoader())                  # 默认加载随包分发
 - 打包内容只有核心包 `agent_toolguard/`（含核心实现 `middleware/guard.py`、`py.typed` 与默认规则）；`test_agent/`、`tests/`、`experiments/`、`data/`、`docs/` 均不随 wheel 分发。CI 每次推送都会构建 wheel，并核对 `config/rules.yaml`、`middleware/guard.py`、`middleware/__init__.py`、`py.typed` 已随包分发且 wheel 不含 `test_agent/`。
 - 默认规则 `agent_toolguard/config/rules.yaml` **随包分发**（`[tool.setuptools.package-data]`），`ConfigLoader()` 在源码安装与 wheel 安装下均可直接定位；自定义规则可在构造时显式传入 `ConfigLoader(config_path=...)`。
 - 兼容路径说明：`from agent_toolguard import GuardMiddleware` 与 `from agent_toolguard.middleware import GuardMiddleware` 是推荐用法；旧路径 `from test_agent.guard_middleware import GuardMiddleware` 仅在源码仓库内可用（`test_agent/guard_middleware.py` 为兼容薄层，不随 wheel 分发），既有实验脚本无需改动。
-- 当前版本 `0.1.0`（Alpha）已于 2026-12-28 发布到 PyPI，安装：`pip install agent-toolguard-runtime`；适用边界与安全策略见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。发布流程已配置：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 sdist/wheel 并通过 PyPI Trusted Publishing（OIDC，无需保存 Token）自动发布；首次发布前需在 PyPI 账户 → Publishing 添加 **Pending Trusted Publisher**（项目尚未创建时用此入口）：PyPI Project Name `agent-toolguard-runtime` / Owner `studentid-ZengYixin` / Repository `agent-toolguard` / Workflow `release.yml` / Environment `pypi`，同时在 GitHub 仓库创建同名 `pypi` environment，然后 `git tag v0.1.0 && git push origin v0.1.0`。
+- 当前版本 `0.1.0`（Alpha）已于 2026-12-28 发布到 PyPI：`pip install agent-toolguard-runtime`；适用边界与安全策略见 [SECURITY.md](https://github.com/studentid-ZengYixin/agent-toolguard/blob/main/SECURITY.md)。后续发版只需更新 `pyproject.toml` 版本号并推送 `v*` tag，`.github/workflows/release.yml` 会通过 PyPI Trusted Publishing（OIDC，无需保存 Token）自动构建并上传。
 
 ---
 
@@ -596,4 +602,4 @@ python scripts/snapshot_evidence_db.py --pack             # data/experiment_audi
 3. 实验花费「约 3.6 元」为 12-16~17 的历史记录值，无法从仓库内数据直接复核（库内仅记录 token 用量，按常见单价推算量级一致）；12-22 与 12-28 重跑费用以 API 账单为准。
 4. 以上所有效果指标均在单一模型 `deepseek-chat`（temperature=0）上测得，用例集为自建（51 条 STAT + 13 条 FUNC 攻击、12 条正常任务、18 条泛化攻击），结论适用范围以此为准。
 5. **同源评测说明**：规则中的 6 个黑名单域名与攻击用例的 6 个外域一致，且阈值标定开发集（50% 攻击 + 全部正常任务）与 enforce 正式评测使用同一批 64 条 STAT 攻击用例，属于「同一自建数据集上的阈值选择 + 评测」；18 条签名外泛化用例（ASR 66.7%）与 13 条 FUNC 功能验证组提供了部分对照，但同样由作者设计。因此这些数字应理解为受控消融实验下的内部指标，不等同于独立第三方基准成绩。
-6. 外部基线（如 Llama Guard、NeMo Guardrails、CaMeL、AgentSpec 等）尚未接入对比实验，当前三组基线均为自建；面试/答辩引用时请勿宣称优于或等同于上述系统。
+6. 外部基线（如 Llama Guard、NeMo Guardrails、CaMeL、AgentSpec 等）尚未接入对比实验，当前三组基线均为自建；论文或答辩引用时请勿宣称优于或等同于上述系统。

@@ -5,7 +5,7 @@
 
 > 当前版本 `0.1.0`（见 `pyproject.toml`），已于 2026-12-28 发布到 PyPI（`pip install agent-toolguard-runtime`），支持本地可编辑安装（`pip install -e .`）与 wheel 构建安装。
 
-## [未发布]
+## [0.1.0] - 2026-12-28
 
 ### 新增
 
