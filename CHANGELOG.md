@@ -33,14 +33,15 @@
 ### 变更
 
 - `EffectivePolicy` 构造改走父类 `_install_config`（校验 → 安装 → 重建派生缓存），不再手工拼装内部状态；`ConfigLoader` 内函数级 `import re as _re` 移到模块顶部；
-- `README`「多租户策略层」「接入与扩展 API」「配置项」「运行测试」章节同步新行为（租户锁定字段 / 会话注册表 / `max_sessions` / 注册表单一来源 / 全仓 lint 与 pytest 统一入口 / 实测覆盖率 86% / 73 项测试）。
+- `README`「多租户策略层」「接入与扩展 API」「配置项」「运行测试」章节同步新行为（租户锁定字段 / 会话注册表 / `max_sessions` / 注册表单一来源 / 全仓 lint 与 pytest 统一入口 / 实测覆盖率 86% / 73 项测试）；
+- 发布状态（2027-01-02）：`0.2.0` 已推送 `origin/main`（`4d6aaee`）并通过 GitHub Actions `tests`（run `53318653598`）：全仓 `ruff check .`、`mypy`、`pytest + coverage`（73 项 / 86%）、4 项实验脚本离线自检、证据库快照还原、报表复现校验、置信区间口径校验、wheel 打包内容核对、wheel 安装冒烟全部 success。
 
 ### 已知边界
 
 - `_assess` 仍保留 9 步编排（匹配/评分逻辑已抽至 `detector/tool_rules.py` 与 `detector/param_rules.py`），进一步提升为显式 detector 注册链属可选重构，需保证 1362 次实验判定语义不变；
 - `AnchorManager.score_call` 每次仍以锚点 + 调用两段文本 `fit_transform` 重算词表（这是 p95 一次性开销来源）；改为缓存锚点向量会改变浮点结果、需要重跑并更新全部实验证据，故暂不优化；
 - 加载期校验仍分散在 `ConfigLoader` / `ToolSpec` / `RepeatPolicy` / `PolicyLayer` 各处，未收敛为单一 schema；
-- `0.2.0` 尚未发布到 PyPI（需推送 `v0.2.0` tag 触发 `release.yml`）。
+- `0.2.0` 已推送 `origin/main` 且 CI 全绿（见「变更」）；尚未打 `v0.2.0` tag，PyPI 发布待执行（推 tag 后由 `release.yml` 自动发布）。
 
 ## [0.1.0] - 2026-12-28
 
