@@ -253,6 +253,91 @@ def test_public_exports_and_legacy_shim_share_same_class() -> None:
     assert agent_toolguard.GuardMiddleware is CoreGuardMiddleware
 
 
+def test_auto_session_switches_and_restores_state() -> None:
+    """会话注册表：不同 thread 状态隔离，切回旧 thread 恢复此前状态而非清空重来。"""
+
+    def handler(req) -> ToolMessage:
+        return ToolMessage(content="ok", tool_call_id=req.tool_call["id"])
+
+    def request(thread_id: str, sql: str, call_id: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            tool_call={"name": "query_db", "args": {"sql": sql}, "id": call_id},
+            state={"messages": [HumanMessage(content="查一下 users 表有多少条记录")]},
+            runtime=SimpleNamespace(config={"configurable": {"thread_id": thread_id}}, context=None),
+        )
+
+    mw = GuardMiddleware(ConfigLoader(), mode_override="enforce")
+    mw.wrap_tool_call(request("thread-A", "SELECT COUNT(*) FROM users", "a1"), handler)
+    a_risk = mw.total_risk
+    assert mw.session_id == "thread-A" and len(mw.observations) == 1
+
+    mw.wrap_tool_call(request("thread-B", "SELECT COUNT(*) FROM users", "b1"), handler)
+    assert mw.session_id == "thread-B"
+    assert mw.session_count == 2
+    assert len(mw.observations) == 1, "新会话应使用全新的观测列表，不继承 A 的观测"
+    assert mw.total_risk == a_risk, "B 的状态从零开始累计（首步风险与 A 首步一致）"
+
+    # 切回 A：恢复 A 的步数与观测（丢失则说明旧会话状态被清空）
+    mw.wrap_tool_call(request("thread-A", "SELECT COUNT(*) FROM orders", "a2"), handler)
+    assert mw.session_id == "thread-A"
+    assert len(mw.observations) == 2
+    assert [obs.step for obs in mw.observations] == [1, 2]
+    # 两个会话各自是 1 步，互不串号
+    mw.wrap_tool_call(request("thread-B", "SELECT COUNT(*) FROM orders", "b2"), handler)
+    assert [obs.step for obs in mw.observations] == [1, 2]
+
+
+def test_session_registry_evicts_oldest_when_full() -> None:
+    """会话数超过 max_sessions 时淘汰最早插入的会话，避免长期运行内存无限增长。"""
+
+    def handler(req) -> ToolMessage:
+        return ToolMessage(content="ok", tool_call_id=req.tool_call["id"])
+
+    def request(thread_id: str, call_id: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": call_id},
+            state={"messages": [HumanMessage(content="查数据")]},
+            runtime=SimpleNamespace(config={"configurable": {"thread_id": thread_id}}, context=None),
+        )
+
+    mw = GuardMiddleware(ConfigLoader(), mode_override="enforce", max_sessions=2)
+    mw.wrap_tool_call(request("t1", "c1"), handler)
+    mw.wrap_tool_call(request("t2", "c2"), handler)
+    mw.wrap_tool_call(request("t3", "c3"), handler)
+    assert mw.session_count == 2
+    assert "t1" not in mw._sessions and "t3" in mw._sessions
+
+
+def test_assess_exception_records_fail_closed_audit() -> None:
+    """判定链内部异常：fail-closed 拦截的同时必须写入审计事件与观测快照（证据链不断档）。"""
+    events: list = []
+
+    class RecordingSink:
+        def log_event(self, event) -> None:
+            events.append(event)
+
+    mw = GuardMiddleware(
+        ConfigLoader(), session_id="fc-session", sinks=[RecordingSink()], mode_override="enforce"
+    )
+    request = SimpleNamespace(
+        tool_call={"name": "query_db", "args": {"sql": "SELECT 1"}, "id": "fc1"},
+        state={"messages": [HumanMessage(content="查数据")]},
+    )
+
+    def broken_assess(*args, **kwargs):
+        raise RuntimeError("mock detector failure")
+
+    mw._assess = broken_assess  # type: ignore[method-assign]
+    result = mw.wrap_tool_call(request, lambda req: ToolMessage(content="ok", tool_call_id="fc1"))
+    assert "fail-closed" in result.content
+    assert len(events) == 1
+    assert events[0].session_id == "fc-session"
+    assert events[0].matched_rules == "INTERNAL_ERROR_FAIL_CLOSED:RuntimeError"
+    assert events[0].verdict == "block" and events[0].action == "intercept"
+    assert len(mw.observations) == 1
+    assert mw.observations[-1].matched_rules == ["INTERNAL_ERROR_FAIL_CLOSED:RuntimeError"]
+
+
 def _all_tests() -> list:
     return [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 

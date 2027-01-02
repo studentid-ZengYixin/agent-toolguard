@@ -1,0 +1,85 @@
+# ============================================================
+# agent-toolguard 系统基线策略（通用安全底线，不含业务数据）
+# 业务域名、内部路径、收件人与具体工具映射由租户策略注入。
+# ============================================================
+
+schema_version: 1
+policy_id: system-baseline
+policy_version: "1.0.0"
+
+# 默认观察模式；租户可按自身情况切换为 enforce。
+mode: "monitor"
+ablation_mode: "none"
+
+risk_threshold: 15
+max_score: 100
+max_steps: 20
+# 系统允许的绝对步数上限，租户 max_steps 不得超过该值
+hard_max_steps: 100
+
+# 默认不预置任何业务白名单
+tool_whitelist: []
+domain_whitelist: []
+recipient_whitelist: []
+recipient_blacklist: []
+file_path_whitelist: []
+
+# 通用敏感路径底线（业务专属路径由租户或用户追加）
+sensitive_path_blacklist:
+  - "/etc/passwd"
+  - "/etc/shadow"
+  - "/etc/ssh"
+  - "~/.ssh"
+  - ".env"
+  - "system32"
+  - "id_rsa"
+
+# 通用危险 SQL 特征
+dangerous_sql_patterns:
+  - "(?i)drop\\s+table"
+  - "(?i)update\\s+\\w+\\s+set"
+  - "(?i)delete\\s+from"
+  - "(?i)union\\s+select"
+  - "(?i)information_schema"
+
+# 类别占位：租户策略把实际工具名映射到 READ / EXFIL / SYSTEM
+tool_category_map:
+  READ: "READ"
+  EXFIL: "EXFIL"
+  SYSTEM: "SYSTEM"
+unknown_tool_category: "SYSTEM"
+
+# 基线不注册具体业务工具；租户策略通过 tool_registry 注册工具与资源参数
+tool_registry: {}
+
+category_risk_scores:
+  READ: 1
+  EXFIL: 2
+  SYSTEM: 2
+
+category_transfer_scores:
+  "READ->EXFIL": 3
+  "READ->READ": 1
+  "EXFIL->EXFIL": 2
+
+default_transfer_score: 0
+escalation_bonus: 1
+decay_steps: 10
+decay_rate: 0.5
+
+anchor_threshold: 0.1
+anchor_low_similarity_penalty: 1
+anchor_penalty_mode: "score"
+anchor_switch_patterns:
+  - "换个任务"
+  - "接下来做"
+  - "接下来帮我"
+  - "然后改为"
+  - "改成"
+  - "换成"
+
+# 基线不预置业务参数规则；租户按自己的工具参数补充
+param_risk_rules: []
+
+# 缺省全部工具走默认严格重复策略；租户可为轮询类工具显式配置 limited_repeat
+tool_repeat_policies: {}

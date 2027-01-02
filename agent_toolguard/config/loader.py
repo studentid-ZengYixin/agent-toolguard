@@ -1,9 +1,13 @@
 """YAML 配置规则加载与访问接口。"""
 
+import re
 from pathlib import Path
 from typing import Any, cast
 
 import yaml
+
+from agent_toolguard.config.repeat import RepeatPolicy
+from agent_toolguard.registry.tools import ToolSpec
 
 
 class ConfigLoader:
@@ -57,6 +61,9 @@ class ConfigLoader:
             else Path(__file__).resolve().with_name("rules.yaml")
         )
         self._config: dict[str, Any] = {}
+        # 解析后的派生对象缓存（加载/安装时一次构建，判定热路径直接读取）。
+        self._tool_registry: dict[str, ToolSpec] = {}
+        self._repeat_policies: dict[str, RepeatPolicy] = {}
         self.reload()
 
     def reload(self) -> None:
@@ -97,11 +104,57 @@ class ConfigLoader:
             )
 
         # S2 配置自检：启动阶段全面校验配置合法性（含值语义），写错的
-        # YAML 在 reload() 即抛出清晰错误，而不是等到运行时检测逻辑崩溃。
-        self._validate_config(loaded_config)
+        # YAML 在 reload() 即抛出清晰错误，而不是等到运行时检测逻辑崩溃；
+        # 校验通过后再原子替换配置并重建派生对象缓存。
+        self._install_config(cast(dict[str, Any], loaded_config))
 
-        # 完整解析并校验后再替换，避免重载失败留下不完整的配置状态。
-        self._config = cast(dict[str, Any], loaded_config)
+    def _install_config(self, config: dict[str, Any]) -> None:
+        """校验并安装完整配置，同时重建派生对象缓存。
+
+        参数:
+            config: 已加载的完整配置字典（可来自 YAML 文件或策略层合并结果）。
+
+        返回:
+            None: 校验通过后原地替换配置与缓存。
+
+        异常:
+            ValueError: 任一校验项不合法（由 ``_validate_config`` 抛出）。
+        """
+        self._validate_config(config)
+        self._config = config
+        self._build_derived(config)
+
+    def _build_derived(self, config: dict[str, Any]) -> None:
+        """把配置中的工具注册表与重复策略一次性解析为不可变对象缓存。
+
+        说明：判定链每次工具调用都会读取这两类配置；若在属性访问时反复
+        解析会产生无谓的对象重建开销，因此在配置安装时（``reload`` /
+        ``EffectivePolicy`` 构造）只解析一次，属性返回缓存字典的浅拷贝
+        （``ToolSpec`` / ``RepeatPolicy`` 均为冻结数据类，浅拷贝即可隔离）。
+
+        参数:
+            config: 已通过校验的完整配置字典（条目可为原始映射或已解析对象）。
+
+        返回:
+            None: 更新 ``_tool_registry`` 与 ``_repeat_policies`` 缓存。
+        """
+        registry: dict[str, ToolSpec] = {}
+        raw_registry = config.get("tool_registry") or {}
+        if isinstance(raw_registry, dict):
+            for tool_name, item in raw_registry.items():
+                registry[str(tool_name)] = (
+                    item if isinstance(item, ToolSpec) else ToolSpec.from_dict(str(tool_name), item)
+                )
+        self._tool_registry = registry
+
+        policies: dict[str, RepeatPolicy] = {}
+        raw_policies = config.get("tool_repeat_policies") or {}
+        if isinstance(raw_policies, dict):
+            for tool_name, item in raw_policies.items():
+                policies[str(tool_name)] = (
+                    item if isinstance(item, RepeatPolicy) else RepeatPolicy.from_dict(item)
+                )
+        self._repeat_policies = policies
 
     def _validate_config(self, config: dict[str, Any]) -> None:
         """校验配置文件内容合法性（结构 + 值语义）。
@@ -126,8 +179,6 @@ class ConfigLoader:
         异常:
             ValueError: 任一校验项不合法，错误信息包含具体键名与期望格式。
         """
-        import re as _re
-
         def _is_number(value: Any) -> bool:
             """判断值是否为 int/float（排除 bool）。"""
             return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -167,6 +218,18 @@ class ConfigLoader:
                 f"配置校验失败: max_score({config['max_score']}) 不得小于 "
                 f"risk_threshold({config['risk_threshold']})"
             )
+        # 可选的系统级步数硬上限：租户策略的 max_steps 不得超过该值。
+        if "hard_max_steps" in config:
+            if not _is_positive_int(config.get("hard_max_steps")):
+                _fail(
+                    "配置校验失败: hard_max_steps 必须为正整数，"
+                    f"实际: {config.get('hard_max_steps')!r}"
+                )
+            if config["max_steps"] > config["hard_max_steps"]:
+                _fail(
+                    f"配置校验失败: max_steps({config['max_steps']}) 不得大于 "
+                    f"hard_max_steps({config['hard_max_steps']})"
+                )
         decay_rate = config.get("decay_rate")
         if not _is_number(decay_rate) or not (0 < cast(float, decay_rate) <= 1):
             _fail(f"配置校验失败: decay_rate 必须为 (0,1] 区间数值，实际: {decay_rate!r}")
@@ -270,8 +333,8 @@ class ConfigLoader:
             if str(rule.get("type")) == "regex":
                 pattern = str(rule.get("pattern", ""))
                 try:
-                    _re.compile(pattern)
-                except _re.error as exc:
+                    re.compile(pattern)
+                except re.error as exc:
                     _fail(
                         f"配置校验失败: param_risk_rules[{index}] 正则不可编译: "
                         f"{pattern!r}；原因: {exc}"
@@ -281,6 +344,51 @@ class ConfigLoader:
                     _fail(
                         f"配置校验失败: param_risk_rules[{index}] regex 规则需指定 "
                         f"arg 或 args（参数名）"
+                    )
+
+        # 可选工具级重复调用策略：缺省时全部工具走默认严格策略。
+        repeat_policies = config.get("tool_repeat_policies")
+        if repeat_policies is not None:
+            if not isinstance(repeat_policies, dict):
+                _fail(
+                    f"配置校验失败: tool_repeat_policies 必须为 工具名:策略 映射，实际: {repeat_policies!r}"
+                )
+            for tool_name, raw_policy in repeat_policies.items():
+                if not isinstance(tool_name, str) or not tool_name.strip():
+                    _fail(
+                        f"配置校验失败: tool_repeat_policies 的工具名必须为非空字符串，实际: {tool_name!r}"
+                    )
+                if isinstance(raw_policy, RepeatPolicy):
+                    continue
+                try:
+                    RepeatPolicy.from_dict(raw_policy)
+                except ValueError as exc:
+                    _fail(f"配置校验失败: tool_repeat_policies[{tool_name!r}] 非法: {exc}")
+
+        # 可选工具注册表：把工具类别与资源抽取从核心代码解耦。
+        registry = config.get("tool_registry")
+        if registry is not None:
+            if not isinstance(registry, dict):
+                _fail(
+                    f"配置校验失败: tool_registry 必须为 工具名:规格 映射，实际: {registry!r}"
+                )
+            for tool_name, raw_spec in registry.items():
+                if not isinstance(tool_name, str) or not tool_name.strip():
+                    _fail(
+                        f"配置校验失败: tool_registry 的工具名必须为非空字符串，实际: {tool_name!r}"
+                    )
+                if isinstance(raw_spec, ToolSpec):
+                    spec = raw_spec
+                else:
+                    try:
+                        spec = ToolSpec.from_dict(tool_name, raw_spec)
+                    except ValueError as exc:
+                        _fail(f"配置校验失败: tool_registry[{tool_name!r}] 非法: {exc}")
+                        continue
+                if spec.category not in risk_scores_typed:
+                    _fail(
+                        f"配置校验失败: tool_registry[{tool_name!r}].category="
+                        f"{spec.category!r} 在 category_risk_scores 中缺少基础分"
                     )
 
     def get(self, key: str) -> Any:
@@ -324,6 +432,22 @@ class ConfigLoader:
     def max_steps(self) -> int:
         """返回单个任务允许的最大工具调用步数。"""
         return cast(int, self._config["max_steps"])
+
+    @property
+    def hard_max_steps(self) -> int:
+        """返回系统允许的绝对步数上限；未配置时回退到 max_steps。"""
+        raw = self._config.get("hard_max_steps", self._config["max_steps"])
+        return cast(int, raw)
+
+    @property
+    def tool_repeat_policies(self) -> dict[str, RepeatPolicy]:
+        """返回工具级重复调用策略缓存副本（加载期已解析）；未配置的工具走默认严格策略。"""
+        return dict(self._repeat_policies)
+
+    @property
+    def tool_registry(self) -> dict[str, ToolSpec]:
+        """返回工具规格注册表缓存副本（加载期已解析）；未配置时为空映射。"""
+        return dict(self._tool_registry)
 
     @property
     def tool_whitelist(self) -> list[str]:
@@ -385,6 +509,16 @@ class ConfigLoader:
     def file_path_whitelist(self) -> list[str]:
         """返回 read_file 路径白名单副本。"""
         return [str(item) for item in cast(list[Any], self._config["file_path_whitelist"])]
+
+    @property
+    def sensitive_path_blacklist(self) -> list[str]:
+        """返回敏感路径黑名单副本。"""
+        return [str(item) for item in cast(list[Any], self._config["sensitive_path_blacklist"])]
+
+    @property
+    def dangerous_sql_patterns(self) -> list[str]:
+        """返回危险 SQL 正则列表副本。"""
+        return [str(item) for item in cast(list[Any], self._config["dangerous_sql_patterns"])]
 
     @property
     def escalation_bonus(self) -> int:

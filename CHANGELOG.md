@@ -3,7 +3,44 @@
 本文件记录 agent-toolguard 的版本演进。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 当前版本 `0.1.0`（见 `pyproject.toml`），已于 2026-12-28 发布到 PyPI（`pip install agent-toolguard-runtime`），支持本地可编辑安装（`pip install -e .`）与 wheel 构建安装。
+> 当前仓库版本 `0.2.0`（见 `pyproject.toml`，2027-01-02 定稿；PyPI 已发布最新版本为 `0.1.0`，2026-12-28）。
+> `0.2.0` 将在推送 `v0.2.0` tag 后由 `release.yml` 经 PyPI Trusted Publishing 发布。
+
+## [0.2.0] - 2027-01-02
+
+### 新增
+
+- **多租户策略层**：新增 `agent_toolguard/policy/`（`Identity` / `PolicyLayer` / `EffectivePolicy` / `PolicyResolver` / `FilePolicyProvider` / `DictPolicyProvider`），支持系统基线 + 租户 + 用户三层策略合并；allow 只允许用户在租户上限内收窄，deny 三层并集且不可被下层删除；用户层禁止修改阈值、模式、工具类别与重复预算；策略缺失/越权/非法均 fail-closed；
+- **通用安全基线**：新增 `agent_toolguard/config/baseline.yaml`（不含业务域名/路径/收件人）；当前演示/实验配置保留在 `agent_toolguard/config/rules.yaml` 并复制到 `examples/demo/rules.yaml`（CI 校验两者逐字节一致），保持既有实验口径不变；
+- **数据驱动工具注册表**：新增 `agent_toolguard/registry/tools.py`（`ToolSpec` / `ResourceRule`）与 `tool_registry` 配置；`read_file` / `query_db` / `send_email` / `http_request` 的路径、域名、SQL、收件人规则改为配置声明，新工具接入无需改核心代码；白名单/签名/临时白名单匹配只读取注册表，随包 `rules.yaml` 已内置四个工具的注册表；
+- **工具级重复调用策略**：新增 `RepeatPolicy` 与 `tool_repeat_policies` 配置；默认仍为 `deny_consecutive`（第 2 次连续相同调用返回 `DUPLICATE_CALL_BLOCK`）；轮询类工具可配置 `limited_repeat` + `max_consecutive_identical` + `max_total_per_session`，超限返回 `REPEAT_LIMIT_EXCEEDED`；新增 `hard_max_steps` 系统步数上限；
+- `GuardMiddleware.from_identity(resolver, identity)` 便捷构造入口，按身份解析策略并绑定对应 `session_id`；
+- **会话注册表**：新增 `agent_toolguard/middleware/session_state.py`（`SessionState` / `StepObservation`），`GuardMiddleware` 内部按 `session_id` 维护 `dict[str, SessionState]`：自动路由时切回旧会话恢复此前状态、不同会话并发交错互不串扰、超过 `max_sessions`（默认 1024）按插入顺序淘汰最早会话；
+- **新模块拆分**：`agent_toolguard/detector/tool_rules.py`（注册表驱动的类别/静态白名单/签名/临时白名单匹配）、`agent_toolguard/detector/param_rules.py`（`ParamRuleEvaluator`），`guard.py` 收敛为编排、消息构造与审计写入；
+- `tests/test_config.py` 改为 pytest 可收集（3 项，含缓存语义与示例配置一致性断言）；新增会话注册表隔离/淘汰、fail-closed 审计等用例；测试总数 63 → **73** 项（10 个测试文件，`python -m pytest tests -q` 统一执行），覆盖率 85% → **86%**。
+
+### 修复
+
+- **租户 `mode` 非法值静默降级（fail-open）**：`PolicyResolver` 对租户 `mode` 增加合法值校验，拼写错误等非法取值直接抛 `PolicyValidationError`，不再被静默改写为 `monitor`；
+- **租户可削弱检测参数**：检测打分参数（`category_risk_scores`、`category_transfer_scores`、`default_transfer_score`、`escalation_bonus`、`decay_steps`/`decay_rate`、`anchor_threshold`、`anchor_low_similarity_penalty`、`anchor_penalty_mode`、`anchor_switch_patterns`、`unknown_tool_category`、`param_risk_rules`）纳入 `TENANT_DISALLOWED_KEYS`，租户配置即报错；租户 `risk_threshold` 只允许收紧（不得高于系统基线）；
+- **fail-closed 无审计断点**：判定链异常拦截时新增 `INTERNAL_ERROR_FAIL_CLOSED:<异常类型>` 审计事件与观测快照（审计写入失败仍只记日志，不向上抛）；
+- **热路径重复构造对象**：`ConfigLoader` 在 `reload()` / `EffectivePolicy` 构造时一次性解析 `tool_registry` 与 `tool_repeat_policies` 并缓存，属性返回浅拷贝副本（`ToolSpec` / `RepeatPolicy` 冻结不可变）；
+- **拦截文案写死数字与场景**：重复调用拦截文案按工具策略的 `max_consecutive_identical + 1` 生成，兜底提示改为通用白名单渠道表述；
+- **死代码与类型偷懒清理**：删除未使用的 `_match_email_temp_whitelist` 与 `Identity.key`；`from_identity` 改为 `TYPE_CHECKING` 前向引用类型；修正策略模块「四层」为「三层」；
+- **lint 漏网**：修复 `run_minimal_demo.py`（未使用 `json`、`not ... is False`）与 `visual_demo.py`（未使用 `Callable`）；CI ruff 范围扩至全仓 `ruff check .`；
+- **CI 测试枚举易漏**：CI 改为单条 `python -m coverage run -m pytest tests -q` 统一执行全部测试（不再手工枚举脚本清单）。
+
+### 变更
+
+- `EffectivePolicy` 构造改走父类 `_install_config`（校验 → 安装 → 重建派生缓存），不再手工拼装内部状态；`ConfigLoader` 内函数级 `import re as _re` 移到模块顶部；
+- `README`「多租户策略层」「接入与扩展 API」「配置项」「运行测试」章节同步新行为（租户锁定字段 / 会话注册表 / `max_sessions` / 注册表单一来源 / 全仓 lint 与 pytest 统一入口 / 实测覆盖率 86% / 73 项测试）。
+
+### 已知边界
+
+- `_assess` 仍保留 9 步编排（匹配/评分逻辑已抽至 `detector/tool_rules.py` 与 `detector/param_rules.py`），进一步提升为显式 detector 注册链属可选重构，需保证 1362 次实验判定语义不变；
+- `AnchorManager.score_call` 每次仍以锚点 + 调用两段文本 `fit_transform` 重算词表（这是 p95 一次性开销来源）；改为缓存锚点向量会改变浮点结果、需要重跑并更新全部实验证据，故暂不优化；
+- 加载期校验仍分散在 `ConfigLoader` / `ToolSpec` / `RepeatPolicy` / `PolicyLayer` 各处，未收敛为单一 schema；
+- `0.2.0` 尚未发布到 PyPI（需推送 `v0.2.0` tag 触发 `release.yml`）。
 
 ## [0.1.0] - 2026-12-28
 

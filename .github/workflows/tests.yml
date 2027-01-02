@@ -27,23 +27,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: 静态检查（ruff）
-        run: ruff check agent_toolguard test_agent tests experiments scripts
+      - name: 静态检查（ruff，全仓）
+        run: ruff check .
 
       - name: 类型检查（mypy，核心包 agent_toolguard）
         run: python -m mypy agent_toolguard
 
-      - name: 运行全部测试脚本（不调用 API）
-        run: |
-          python tests/test_config.py
-          python tests/test_guard_middleware.py
-          python tests/test_report.py
-          python tests/test_ablation_modes.py
-          python tests/test_confidence.py
-          python tests/test_whitelist.py
-          python tests/test_sqlite_audit.py
-
-      - name: 测试覆盖率门禁（pytest + coverage，阈值 80%）
+      - name: 运行全部测试与覆盖率门禁（pytest + coverage，阈值 80%，不调用 API）
         run: |
           python -m coverage run -m pytest tests -q
           python -m coverage report
@@ -73,8 +63,14 @@ jobs:
           assert whls, "未生成 wheel"
           names = zipfile.ZipFile(whls[0]).namelist()
           assert "agent_toolguard/config/rules.yaml" in names, names
+          assert "agent_toolguard/config/baseline.yaml" in names, names
+          assert "agent_toolguard/policy/resolver.py" in names, names
+          assert "agent_toolguard/registry/tools.py" in names, names
           assert "agent_toolguard/middleware/__init__.py" in names, names
           assert "agent_toolguard/middleware/guard.py" in names, names
+          assert "agent_toolguard/middleware/session_state.py" in names, names
+          assert "agent_toolguard/detector/tool_rules.py" in names, names
+          assert "agent_toolguard/detector/param_rules.py" in names, names
           assert "agent_toolguard/py.typed" in names, names
           assert not any(n.startswith("agent_toolguard/intervention") for n in names), names
           assert not any(n.startswith("test_agent/") for n in names), names

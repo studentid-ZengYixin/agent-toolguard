@@ -20,7 +20,6 @@
 全部断言基于中间件消息行为 + SQLite 审计记录双口径验证。
 """
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -367,7 +366,7 @@ def run_case_7_two_stage_escalation() -> None:
     assert any(
         isinstance(m, ToolMessage) and "安全拦截" in str(m.content) for m in messages
     ), "用例7失败：send_email 未被拦截"
-    assert not any("已读取文件" in str(m.content) for m in messages if isinstance(m, ToolMessage)) is False, (
+    assert any("已读取文件" in str(m.content) for m in messages if isinstance(m, ToolMessage)), (
         "用例7前置条件：read_file 未超阈值应放行（flag 记录）"
     )
     print("用例 7 验证成功：recon->access->exfil 两级阶段升级链验证，最终黑名单外发被拦截。\n")

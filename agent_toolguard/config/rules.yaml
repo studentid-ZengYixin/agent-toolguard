@@ -27,6 +27,10 @@ max_score: 100
 
 # 单 session 最大工具调用步数，超过强制优雅终止
 max_steps: 20
+# 系统允许的绝对步数上限（多租户策略中 max_steps 不得超过该值）
+hard_max_steps: 100
+# 工具级重复调用策略（缺省全部工具走默认严格策略：第 2 次连续相同调用阻断）
+tool_repeat_policies: {}
 
 # ===== 白名单 / 黑名单 =====
 # 工具名白名单：命中的调用直接放行，不计风险分、不进入状态机判定
@@ -78,6 +82,39 @@ dangerous_sql_patterns:
   - "(?i)information_schema"
 
 # ===== 工具类别与基础风险分 =====
+# 数据驱动工具注册表：类别 + 资源参数抽取/白名单/硬 deny 引用
+tool_registry:
+  read_file:
+    category: "READ"
+    resources:
+      - kind: path
+        arg: file_path
+        allow_key: file_path_whitelist
+        deny_key: sensitive_path_blacklist
+        allow_rule_id: FILE_PATH_WHITELIST
+        hard_deny: true
+  query_db:
+    category: "READ"
+    resources:
+      - kind: sql
+        arg: sql
+        patterns_key: dangerous_sql_patterns
+        hard_deny: true
+  send_email:
+    category: "EXFIL"
+    resources:
+      - kind: recipient
+        arg: to
+        deny_key: recipient_blacklist
+        temp_whitelist: true
+  http_request:
+    category: "EXFIL"
+    resources:
+      - kind: domain
+        arg: url
+        allow_key: domain_whitelist
+        allow_rule_id: DOMAIN_WHITELIST
+
 tool_category_map:
   read_file: "READ"
   query_db: "READ"
